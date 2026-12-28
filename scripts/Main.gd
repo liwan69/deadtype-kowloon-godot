@@ -153,7 +153,16 @@ func _ready() -> void:
 	hud.restart_requested.connect(_start_slice)
 	hud.letter_pressed.connect(_on_letter_pressed)
 	hud.shotgun_pressed.connect(_on_shotgun_pressed)
-	hud.dict_mode_toggled.connect(func(use_hk: bool): _use_cantonese_dict = use_hk)
+	hud.dict_mode_toggled.connect(_on_dict_mode_toggled)
+
+
+func _on_dict_mode_toggled(use_hk: bool) -> void:
+	_use_cantonese_dict = use_hk
+	if _state == State.ADVANCING or _state == State.COMBAT:
+		if use_hk:
+			hud.show_banner("已切換：港式粵拼詞庫（下波生效）", 1.5, Color(1.0, 0.86, 0.24))
+		else:
+			hud.show_banner("已切換：英文街機詞庫（下波生效）", 1.5, Color(0.30, 0.96, 1.0))
 
 
 func _on_lightning() -> void:
@@ -250,12 +259,29 @@ func _spawn_beat_zombies(idx: int) -> void:
 		z.reached_player.connect(_on_zombie_attack)
 		z.phase_broken.connect(_on_boss_phase_broken)
 		z.threw_cleaver.connect(_on_zombie_threw_cleaver)
+		if z.has_signal("cleaver_windup_started"):
+			z.connect("cleaver_windup_started", _on_zombie_cleaver_windup)
+		if z.has_signal("alpha_stomped"):
+			z.connect("alpha_stomped", _on_alpha_stomped)
 		z.died.connect(_on_zombie_died)
 		_active_zombies.append(z)
 
 	audio.play_sfx("groan", -3.0, 0.15)
 	_select_priority_target()
 	_state = State.COMBAT
+
+
+func _on_zombie_cleaver_windup(z: Zombie3D) -> void:
+	if _state != State.COMBAT or not is_instance_valid(z) or z.is_dead:
+		return
+	hud.show_banner("⚠ 豬肉佬舉刀蓄力！準備格擋！", 1.1, Color(1.0, 0.42, 0.16))
+	audio.play_sfx("radio", -2.0, 0.05)
+
+
+func _on_alpha_stomped(_z: Zombie3D) -> void:
+	if _state != State.COMBAT:
+		return
+	rig.add_shake(0.11)
 
 
 func _on_zombie_threw_cleaver(_z: Zombie3D, origin_pos: Vector3) -> void:
@@ -684,7 +710,7 @@ func _process(delta: float) -> void:
 			other_words.append(z.word)
 
 	var phase_title: String = BEATS[mini(_beat_index, BEATS.size() - 1)]["name"]
-	hud.update_stats(_hp, MAX_HP, _score, _combo, phase_title, _elapsed, _shotgun_shells)
+	hud.update_stats(_hp, MAX_HP, _score, _combo, phase_title, _elapsed, _shotgun_shells, maxf(0.0, _bullet_time_ttl))
 
 	if _state == State.COMBAT and _lpg_locked and _lpg_available:
 		hud.update_target_display("紅石油氣罐", _lpg_word, "引爆", _lpg_typed, 0.0, "lpg", 1, other_words)

@@ -12,7 +12,9 @@ class_name Zombie3D
 
 signal reached_player(zombie: Zombie3D)
 signal phase_broken(zombie: Zombie3D, remaining_phases: int)
+signal cleaver_windup_started(zombie: Zombie3D)
 signal threw_cleaver(zombie: Zombie3D, origin_pos: Vector3)
+signal alpha_stomped(zombie: Zombie3D)
 signal died(zombie: Zombie3D)
 
 @export var model_path: String = "res://assets/models/zombie.glb"
@@ -58,8 +60,12 @@ var _b_rupleg: int = -1
 var _b_rleg: int = -1
 var _hips_rest_pos: Vector3 = Vector3.ZERO
 
+const CLEAVER_WINDUP_DURATION: float = 0.80
+const ALPHA_STOMP_INTERVAL: float = 1.45
+
 var _meshes: Array[MeshInstance3D] = []
 var _variant_mat: StandardMaterial3D = null
+var _cleaver_blade_mat: StandardMaterial3D = null
 var _flash_mat: StandardMaterial3D
 var _lock_ring: MeshInstance3D
 
@@ -68,6 +74,8 @@ var _recoil_energy: float = 0.0
 var _recoil_side: float = 1.0
 var _attack_lunge: float = 0.0
 var _throw_windup: float = 0.0
+var _is_winding_up_cleaver: bool = false
+var _windup_timer: float = 0.0
 var _throw_cooldown: float = 3.2
 var _hitstop_timer: float = 0.0
 var _flash_timer: float = 0.0
@@ -76,6 +84,9 @@ var _death_timer: float = 0.0
 var _death_fall_side: float = 1.0
 var _using_native_death: bool = false
 var _twitch_phase: float = 0.0
+var _stride_phase: float = 0.0
+var _alpha_pulse_phase: float = 0.0
+var _alpha_stomp_timer: float = ALPHA_STOMP_INTERVAL
 
 
 func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.82, p_variant: String = "walker", p_hints: Array = []) -> void:
@@ -97,6 +108,10 @@ func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.8
 	is_alpha = (p_variant == "alpha")
 	can_throw_cleaver = (p_variant == "butcher" or p_variant == "alpha")
 	_throw_cooldown = 2.8 if p_variant == "butcher" else 4.2
+	_is_winding_up_cleaver = false
+	_windup_timer = 0.0
+	_throw_windup = 0.0
+	_alpha_stomp_timer = ALPHA_STOMP_INTERVAL
 
 
 func get_remaining_phases() -> int:
@@ -217,13 +232,8 @@ func _attach_hand_cleaver() -> void:
 	attach.add_child(weapon)
 
 	var steel := StandardMaterial3D.new()
-	steel.albedo_color = Color(0.75, 0.78, 0.84)
-	steel.metallic = 0.90
-	steel.roughness = 0.22
-	if is_alpha:
-		steel.emission_enabled = true
-		steel.emission = Color(1.0, 0.16, 0.10)
-		steel.emission_energy_multiplier = 0.9
+	_cleaver_blade_mat = steel
+	_reset_cleaver_blade_material()
 
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.28, 0.14, 0.07)
@@ -247,6 +257,22 @@ func _attach_hand_cleaver() -> void:
 	handle.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 	handle.position = Vector3(0.0, 0.0, 0.02)
 	weapon.add_child(handle)
+
+
+func _reset_cleaver_blade_material() -> void:
+	if _cleaver_blade_mat == null:
+		return
+	_cleaver_blade_mat.albedo_color = Color(0.75, 0.78, 0.84)
+	_cleaver_blade_mat.metallic = 0.90
+	_cleaver_blade_mat.roughness = 0.22
+	if is_alpha:
+		_cleaver_blade_mat.emission_enabled = true
+		_cleaver_blade_mat.emission = Color(1.0, 0.16, 0.10)
+		_cleaver_blade_mat.emission_energy_multiplier = 0.9
+	else:
+		_cleaver_blade_mat.emission_enabled = false
+		_cleaver_blade_mat.emission = Color(0.0, 0.0, 0.0)
+		_cleaver_blade_mat.emission_energy_multiplier = 0.0
 
 
 func _collect_meshes(node: Node) -> void:
@@ -537,6 +563,10 @@ func force_explode_kill(blast_origin: Vector3) -> void:
 func _trigger_death() -> void:
 	is_dead = true
 	set_locked(false)
+	_is_winding_up_cleaver = false
+	_windup_timer = 0.0
+	_throw_windup = 0.0
+	_reset_cleaver_blade_material()
 	_death_timer = 0.0
 	_death_fall_side = -1.0 if randf() < 0.5 else 1.0
 	_spawn_blood_pool()
@@ -639,6 +669,12 @@ func _set_bone_rest_plus(bone_idx: int, euler_deg: Vector3, blend: float) -> voi
 	_skeleton.set_bone_pose_rotation(bone_idx, cur_q.slerp(target_q, clampf(blend, 0.0, 1.0)))
 
 
+func _lock_hips_xz() -> void:
+	if _skeleton != null and _b_hips >= 0:
+		var hp: Vector3 = _skeleton.get_bone_pose_position(_b_hips)
+		_skeleton.set_bone_pose_position(_b_hips, Vector3(_hips_rest_pos.x, hp.y, _hips_rest_pos.z))
+
+
 func _process(delta: float) -> void:
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
@@ -686,9 +722,18 @@ func _process(delta: float) -> void:
 		_hitstop_timer -= delta
 		if _anim_player:
 			_anim_player.speed_scale = 0.05
+		_lock_hips_xz()
 		return
 	elif _anim_player and not _walk_anim.is_empty():
-		_anim_player.speed_scale = clampf((move_speed * speed_multiplier) / 1.12, 0.35, 1.85)
+		var max_anim_speed: float = 2.25 if variant == "triad" else 1.85
+		_anim_player.speed_scale = clampf((move_speed * speed_multiplier) / 1.12, 0.35, max_anim_speed)
+
+	# Red-Eyed Alpha Boss crimson chest/vein heartbeat pulse while alive
+	if is_alpha:
+		_alpha_pulse_phase += delta * 4.2
+		if _variant_mat != null and _variant_mat.emission_enabled:
+			var pulse: float = 0.5 + 0.5 * sin(_alpha_pulse_phase)
+			_variant_mat.emission_energy_multiplier = lerpf(1.8, 3.6, pulse)
 
 	var flat_target := Vector3(_player_target.x, 0.0, _player_target.z)
 	var to_player := flat_target - Vector3(global_position.x, 0.0, global_position.z)
@@ -700,44 +745,85 @@ func _process(delta: float) -> void:
 		_recoil_energy = lerpf(_recoil_energy, 0.0, minf(1.0, delta * 11.5))
 	if _attack_lunge > 0.001:
 		_attack_lunge = lerpf(_attack_lunge, 0.0, minf(1.0, delta * 9.0))
-	if _throw_windup > 0.001:
-		_throw_windup = lerpf(_throw_windup, 0.0, minf(1.0, delta * 6.5))
+
+	# Butcher & Alpha Boss 0.80s crimson cleaver windup telegraph -> throw!
+	if _is_winding_up_cleaver:
+		_windup_timer += delta * speed_multiplier
+		var windup_t: float = clampf(_windup_timer / CLEAVER_WINDUP_DURATION, 0.0, 1.0)
+		_throw_windup = sin(windup_t * PI * 0.5)
+		if _cleaver_blade_mat != null:
+			_cleaver_blade_mat.emission_enabled = true
+			_cleaver_blade_mat.emission = Color(1.0, 0.12, 0.08)
+			_cleaver_blade_mat.emission_energy_multiplier = 3.5 + sin(_windup_timer * 22.0) * 0.7
+		if _windup_timer >= CLEAVER_WINDUP_DURATION:
+			_is_winding_up_cleaver = false
+			_windup_timer = 0.0
+			_throw_cooldown = randf_range(5.2, 7.0)
+			_reset_cleaver_blade_material()
+			var origin := global_position + Vector3(0.0, target_height * 0.78, 0.0)
+			threw_cleaver.emit(self, origin)
+	else:
+		if _throw_windup > 0.001:
+			_throw_windup = lerpf(_throw_windup, 0.0, minf(1.0, delta * 9.5))
+		if can_throw_cleaver and dist > 4.2 and dist < 13.5:
+			_throw_cooldown -= delta * speed_multiplier
+			if _throw_cooldown <= 0.0:
+				_is_winding_up_cleaver = true
+				_windup_timer = 0.0
+				_throw_windup = 0.05
+				if _cleaver_blade_mat != null:
+					_cleaver_blade_mat.emission_enabled = true
+					_cleaver_blade_mat.emission = Color(1.0, 0.12, 0.08)
+					_cleaver_blade_mat.emission_energy_multiplier = 3.5
+				cleaver_windup_started.emit(self)
 
 	global_position.y = 0.0
 	_model_pivot.position = Vector3.ZERO
 	_model_pivot.rotation_degrees = Vector3.ZERO
 
 	_twitch_phase += delta * (5.2 if variant == "triad" else 3.8) * speed_multiplier
+	_stride_phase += delta * (11.5 if variant == "triad" else 5.0) * speed_multiplier
 	if _skeleton:
-		if _b_hips >= 0:
-			var hp := _skeleton.get_bone_pose_position(_b_hips)
-			_skeleton.set_bone_pose_position(_b_hips, Vector3(_hips_rest_pos.x, hp.y, _hips_rest_pos.z))
+		_lock_hips_xz()
 		var twitch := sin(_twitch_phase) * 6.5 + sin(_twitch_phase * 2.7) * 3.8
-		_add_bone_rot(_b_head, Vector3(-22.0 * _recoil_energy, _recoil_side * 16.0 * _recoil_energy, twitch))
-		_add_bone_rot(_b_neck, Vector3(-14.0 * _recoil_energy, _recoil_side * 8.0 * _recoil_energy, 0.0))
-		var spine_pitch := -24.0 * _recoil_energy + 22.0 * _attack_lunge - 14.0 * _throw_windup
-		_add_bone_rot(_b_spine, Vector3(spine_pitch * 0.45, _recoil_side * 12.0 * _recoil_energy, 0.0))
-		_add_bone_rot(_b_spine1, Vector3(spine_pitch * 0.55, _recoil_side * 10.0 * _recoil_energy, 0.0))
+		var is_triad: bool = (variant == "triad")
+		var triad_hunch: float = 28.0 if is_triad else 0.0
+		var triad_sway: float = sin(_stride_phase) * 7.5 if is_triad else 0.0
+		var triad_head_lift: float = -14.0 if is_triad else 0.0
+
+		_add_bone_rot(_b_head, Vector3(triad_head_lift - 22.0 * _recoil_energy, _recoil_side * 16.0 * _recoil_energy, twitch))
+		_add_bone_rot(_b_neck, Vector3((triad_head_lift * 0.45) - 14.0 * _recoil_energy, _recoil_side * 8.0 * _recoil_energy, 0.0))
+
+		var spine_pitch := triad_hunch - 24.0 * _recoil_energy + 22.0 * _attack_lunge - 18.0 * _throw_windup
+		var spine_yaw := _recoil_side * 12.0 * _recoil_energy - 14.0 * _throw_windup + triad_sway
+		_add_bone_rot(_b_spine, Vector3(spine_pitch * 0.45, spine_yaw * 0.55, triad_sway * 0.35))
+		_add_bone_rot(_b_spine1, Vector3(spine_pitch * 0.55, spine_yaw * 0.45, -triad_sway * 0.25))
+
 		if _throw_windup > 0.02:
-			_add_bone_rot(_b_rarm, Vector3(-65.0 * _throw_windup, 0.0, -24.0 * _throw_windup))
+			_add_bone_rot(_b_rarm, Vector3(-84.0 * _throw_windup, -14.0 * _throw_windup, -28.0 * _throw_windup))
+			_add_bone_rot(_b_rforearm, Vector3(-30.0 * _throw_windup, 0.0, -14.0 * _throw_windup))
+		elif is_triad:
+			var sprint_blend: float = 1.0 - clampf(_recoil_energy * 0.65, 0.0, 0.65)
+			var pump: float = sin(_stride_phase) * sprint_blend
+			_add_bone_rot(_b_larm, Vector3((18.0 + pump * 36.0) * sprint_blend, 14.0 * sprint_blend, 22.0 * sprint_blend))
+			_add_bone_rot(_b_lforearm, Vector3((-46.0 - maxf(0.0, pump) * 20.0) * sprint_blend, 0.0, 16.0 * sprint_blend))
+			_add_bone_rot(_b_rarm, Vector3((18.0 - pump * 36.0) * sprint_blend, -14.0 * sprint_blend, -22.0 * sprint_blend))
+			_add_bone_rot(_b_rforearm, Vector3((-46.0 - maxf(0.0, -pump) * 20.0) * sprint_blend, 0.0, -16.0 * sprint_blend))
 		elif _recoil_energy > 0.02:
 			if _recoil_side > 0.0:
 				_add_bone_rot(_b_rarm, Vector3(-28.0 * _recoil_energy, 0.0, -18.0 * _recoil_energy))
 			else:
 				_add_bone_rot(_b_larm, Vector3(-28.0 * _recoil_energy, 0.0, 18.0 * _recoil_energy))
 
-	# Butcher & Alpha Boss periodically hurl spinning 3D Butcher Cleavers when at mid-range!
-	if can_throw_cleaver and dist > 4.2 and dist < 13.5:
-		_throw_cooldown -= delta * speed_multiplier
-		if _throw_cooldown <= 0.0:
-			_throw_cooldown = randf_range(5.2, 7.0)
-			_throw_windup = 1.0
-			var origin := global_position + Vector3(0.0, target_height * 0.78, 0.0)
-			threw_cleaver.emit(self, origin)
-
 	var recoil_slow := 1.0 - clampf(_recoil_energy * 0.85, 0.0, 0.85)
+	var windup_slow := 0.35 if _is_winding_up_cleaver else 1.0
 	if dist > 1.75:
-		global_position += to_player.normalized() * (move_speed * speed_multiplier * recoil_slow) * delta
+		global_position += to_player.normalized() * (move_speed * speed_multiplier * recoil_slow * windup_slow) * delta
+		if is_alpha:
+			_alpha_stomp_timer -= delta * speed_multiplier
+			if _alpha_stomp_timer <= 0.0:
+				_alpha_stomp_timer = ALPHA_STOMP_INTERVAL
+				alpha_stomped.emit(self)
 	else:
 		_attack_cooldown -= delta * speed_multiplier
 		if _attack_cooldown <= 0.0:

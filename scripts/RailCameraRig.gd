@@ -30,10 +30,19 @@ var _has_focus: bool = false
 var _focus_world_pos: Vector3 = Vector3.ZERO
 var _current_look_pos: Vector3 = Vector3(0.0, 1.45, -10.0)
 
+const MAX_SHELL_CASINGS: int = 6
+const SHELL_CASING_LIFETIME: float = 0.45
+
 var _recoil_amount: float = 0.0
 var _muzzle_timer: float = 0.0
+var _muzzle_duration: float = 0.065
+var _muzzle_base_energy: float = 7.8
+var _muzzle_base_scale: float = 1.0
 var _shake_amount: float = 0.0
 var _tracers: Array[Dictionary] = []
+var _shell_casings: Array[Dictionary] = []
+var _pistol_casing_mesh: CylinderMesh
+var _shotgun_hull_mesh: CylinderMesh
 
 
 func _ready() -> void:
@@ -207,6 +216,37 @@ func _build_first_person_pistol() -> void:
 	muzzle_flash_mesh.visible = false
 	muzzle_point.add_child(muzzle_flash_mesh)
 
+	# Lightweight cross-starburst muzzle spark fins (zero extra lights/particles)
+	var spark_mat := StandardMaterial3D.new()
+	spark_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	spark_mat.albedo_color = Color(1.0, 0.94, 0.62)
+	spark_mat.emission_enabled = true
+	spark_mat.emission = Color(1.0, 0.78, 0.28)
+	spark_mat.emission_energy_multiplier = 7.5
+	var spark_mesh := BoxMesh.new()
+	spark_mesh.size = Vector3(0.24, 0.016, 0.022)
+	for angle_y in [45.0, -45.0]:
+		var fin := MeshInstance3D.new()
+		fin.mesh = spark_mesh
+		fin.material_override = spark_mat
+		fin.rotation_degrees = Vector3(0.0, float(angle_y), 0.0)
+		muzzle_flash_mesh.add_child(fin)
+
+	# Pre-cache low-poly CylinderMeshes for fast mobile shell ejection
+	_pistol_casing_mesh = CylinderMesh.new()
+	_pistol_casing_mesh.top_radius = 0.0055
+	_pistol_casing_mesh.bottom_radius = 0.0055
+	_pistol_casing_mesh.height = 0.024
+	_pistol_casing_mesh.radial_segments = 8
+	_pistol_casing_mesh.rings = 1
+
+	_shotgun_hull_mesh = CylinderMesh.new()
+	_shotgun_hull_mesh.top_radius = 0.010
+	_shotgun_hull_mesh.bottom_radius = 0.010
+	_shotgun_hull_mesh.height = 0.052
+	_shotgun_hull_mesh.radial_segments = 8
+	_shotgun_hull_mesh.rings = 1
+
 	muzzle_light = OmniLight3D.new()
 	muzzle_light.light_color = Color(1.0, 0.68, 0.24)
 	muzzle_light.light_energy = 0.0
@@ -225,6 +265,11 @@ func reset_to_start() -> void:
 	_muzzle_timer = 0.0
 	muzzle_light.light_energy = 0.0
 	muzzle_flash_mesh.visible = false
+	for c in _shell_casings:
+		var node: Node = c.get("node", null) as Node
+		if is_instance_valid(node):
+			node.queue_free()
+	_shell_casings.clear()
 	_current_look_pos = path.curve.sample_baked(minf(4.0, _total_length))
 	_update_camera_look(1.0)
 
@@ -262,27 +307,93 @@ func add_shake(strength: float) -> void:
 
 func fire_at(target_world_pos: Vector3) -> void:
 	_recoil_amount = 1.0
-	_muzzle_timer = 0.065
+	_muzzle_duration = 0.065
+	_muzzle_timer = _muzzle_duration
+	_muzzle_base_energy = 7.8
 	muzzle_flash_mesh.visible = true
 	muzzle_flash_mesh.rotation_degrees.z = randf_range(0.0, 360.0)
 	var s := randf_range(0.85, 1.3)
+	_muzzle_base_scale = s
 	muzzle_flash_mesh.scale = Vector3(s, s, s)
-	muzzle_light.light_energy = 7.8
+	muzzle_light.light_energy = _muzzle_base_energy
 	add_shake(0.16)
 	_spawn_tracer(muzzle_point.global_position, target_world_pos)
+	_spawn_shell_casing(false)
 
 
 func fire_shotgun_blast(center_target: Vector3) -> void:
 	_recoil_amount = 1.85
-	_muzzle_timer = 0.12
+	_muzzle_duration = 0.12
+	_muzzle_timer = _muzzle_duration
+	_muzzle_base_energy = 14.0
+	_muzzle_base_scale = 2.4
 	muzzle_flash_mesh.visible = true
 	muzzle_flash_mesh.rotation_degrees.z = randf_range(0.0, 360.0)
-	muzzle_flash_mesh.scale = Vector3(2.4, 2.4, 2.4)
-	muzzle_light.light_energy = 14.0
+	muzzle_flash_mesh.scale = Vector3(_muzzle_base_scale, _muzzle_base_scale, _muzzle_base_scale)
+	muzzle_light.light_energy = _muzzle_base_energy
 	add_shake(0.75)
 	for i in range(6):
 		var spread := Vector3(randf_range(-0.65, 0.65), randf_range(-0.42, 0.42), randf_range(-0.35, 0.35))
 		_spawn_tracer(muzzle_point.global_position, center_target + spread)
+	_spawn_shell_casing(true)
+
+
+func _spawn_shell_casing(is_shotgun: bool) -> void:
+	while _shell_casings.size() >= MAX_SHELL_CASINGS:
+		var oldest: Dictionary = _shell_casings.pop_front()
+		var old_node: Node = oldest.get("node", null) as Node
+		if is_instance_valid(old_node):
+			old_node.queue_free()
+
+	var casing := MeshInstance3D.new()
+	casing.mesh = _shotgun_hull_mesh if is_shotgun else _pistol_casing_mesh
+
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if is_shotgun:
+		mat.albedo_color = Color(0.88, 0.12, 0.10, 1.0)
+		mat.metallic = 0.30
+		mat.roughness = 0.30
+		mat.emission_enabled = true
+		mat.emission = Color(0.82, 0.10, 0.08)
+		mat.emission_energy_multiplier = 0.55
+	else:
+		mat.albedo_color = Color(0.94, 0.74, 0.28, 1.0)
+		mat.metallic = 0.88
+		mat.roughness = 0.22
+		mat.emission_enabled = true
+		mat.emission = Color(0.88, 0.62, 0.18)
+		mat.emission_energy_multiplier = 0.45
+	casing.material_override = mat
+
+	var host: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host.add_child(casing)
+
+	casing.global_position = pistol_pivot.to_global(Vector3(0.032, 0.048, -0.01))
+	casing.global_basis = camera.global_basis
+
+	var cam_basis: Basis = camera.global_basis
+	var right_dir: Vector3 = cam_basis.x
+	var up_dir: Vector3 = cam_basis.y
+	var forward_dir: Vector3 = -cam_basis.z
+	var vel: Vector3
+	if is_shotgun:
+		vel = right_dir * randf_range(1.25, 1.75) + up_dir * randf_range(1.15, 1.65) - forward_dir * randf_range(0.18, 0.48)
+	else:
+		vel = right_dir * randf_range(1.05, 1.55) + up_dir * randf_range(0.95, 1.45) - forward_dir * randf_range(0.12, 0.38)
+
+	var spin := Vector3(
+		randf_range(14.0, 24.0),
+		randf_range(10.0, 20.0),
+		randf_range(-24.0, -14.0)
+	)
+	_shell_casings.append({
+		"node": casing,
+		"mat": mat,
+		"vel": vel,
+		"spin": spin,
+		"ttl": SHELL_CASING_LIFETIME,
+	})
 
 
 func _spawn_tracer(start_pos: Vector3, end_pos: Vector3) -> void:
@@ -364,10 +475,13 @@ func _process(delta: float) -> void:
 	pistol_pivot.rotation_degrees = Vector3(_recoil_amount * 15.0, -3.5, _recoil_amount * -4.0)
 	pistol_slide.position.z = -0.025 + _recoil_amount * 0.055
 
-	# 4. Muzzle flash decay
+	# 4. Muzzle flash & starburst decay
 	if _muzzle_timer > 0.0:
 		_muzzle_timer -= delta
-		muzzle_light.light_energy = maxf(0.0, (_muzzle_timer / 0.065) * 7.8)
+		var muzzle_ratio: float = clampf(_muzzle_timer / maxf(0.01, _muzzle_duration), 0.0, 1.0)
+		muzzle_light.light_energy = muzzle_ratio * _muzzle_base_energy
+		var flash_s: float = _muzzle_base_scale * lerpf(0.45, 1.0, muzzle_ratio)
+		muzzle_flash_mesh.scale = Vector3(flash_s, flash_s, flash_s)
 		if _muzzle_timer <= 0.0:
 			muzzle_flash_mesh.visible = false
 			muzzle_light.light_energy = 0.0
@@ -385,6 +499,30 @@ func _process(delta: float) -> void:
 			var a := clampf(t["ttl"] / 0.075, 0.0, 1.0)
 			(t["mat"] as StandardMaterial3D).albedo_color.a = a
 		i -= 1
+
+	# 6. Spinning ejected shell casings decay (capped at MAX_SHELL_CASINGS = 6)
+	var c_idx: int = _shell_casings.size() - 1
+	while c_idx >= 0:
+		var c: Dictionary = _shell_casings[c_idx]
+		var ttl: float = float(c["ttl"]) - delta
+		c["ttl"] = ttl
+		var node: MeshInstance3D = c["node"] as MeshInstance3D
+		if ttl <= 0.0 or not is_instance_valid(node):
+			if is_instance_valid(node):
+				node.queue_free()
+			_shell_casings.remove_at(c_idx)
+		else:
+			var vel: Vector3 = c["vel"] as Vector3
+			vel.y -= 9.8 * delta
+			c["vel"] = vel
+			node.global_position += vel * delta
+			var spin: Vector3 = c["spin"] as Vector3
+			node.rotate_x(spin.x * delta)
+			node.rotate_y(spin.y * delta)
+			node.rotate_z(spin.z * delta)
+			var fade_t: float = clampf(ttl / 0.16, 0.0, 1.0)
+			(c["mat"] as StandardMaterial3D).albedo_color.a = fade_t
+		c_idx -= 1
 
 
 func _update_camera_look(delta: float) -> void:

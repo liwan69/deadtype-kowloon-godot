@@ -16,10 +16,13 @@ signal start_requested
 signal restart_requested
 
 var _root_ui: Control
+var _top_bar: PanelContainer
 var _hp_label: Label
 var _score_label: Label
 var _phase_label: Label
 var _timer_label: Label
+var _bt_label: Label
+var _bt_bar: ProgressBar
 var _banner_label: Label
 
 var _radio_panel: PanelContainer
@@ -37,6 +40,7 @@ var _shotgun_btn: Button
 var _kbd_container: PanelContainer
 var _kbd_toggle_btn: Button
 var _hint_toggle_btn: Button
+var _dict_top_btn: Button
 var _dict_start_btn: Button
 var _key_buttons: Dictionary = {}
 var _key_normal_style: StyleBoxFlat
@@ -65,6 +69,14 @@ var _typing_panel_lpg_style: StyleBoxFlat
 var _typing_panel_cleaver_style: StyleBoxFlat
 var _shotgun_ready_style: StyleBoxFlat
 var _shotgun_empty_style: StyleBoxFlat
+var _bt_bar_bg_style: StyleBoxFlat
+var _bt_bar_charge_style: StyleBoxFlat
+var _bt_bar_active_style: StyleBoxFlat
+
+var _safe_top_inset: float = 12.0
+const TOP_BAR_HEIGHT := 102.0
+const RADIO_PANEL_HEIGHT := 76.0
+const BANNER_HEIGHT := 40.0
 
 # Dirty-check caches (zero per-frame UI rebuilds!)
 var _last_hp: int = -1
@@ -73,6 +85,9 @@ var _last_combo: int = -1
 var _last_phase: String = ""
 var _last_timer_tenths: int = -1
 var _last_shells: int = -1
+var _last_bt_active: bool = false
+var _last_bt_charge: int = -1
+var _last_bt_tenths: int = -1
 var _last_word_bbcode: String = ""
 var _last_meta_text: String = ""
 var _last_queue_text: String = ""
@@ -104,6 +119,10 @@ func _ready() -> void:
 	_build_bottom_dock()
 	_build_start_overlay()
 	_build_end_overlay()
+	_apply_top_safe_layout()
+	if get_viewport() != null:
+		get_viewport().size_changed.connect(_apply_top_safe_layout)
+	_sync_dict_buttons()
 	_apply_keyboard_visibility()
 
 
@@ -134,22 +153,57 @@ func _build_overlays() -> void:
 	_root_ui.add_child(_bullet_time_overlay)
 
 
+func _compute_safe_top_inset() -> float:
+	var is_mobile: bool = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile") or OS.has_feature("ios") or OS.has_feature("android")
+	var min_inset: float = 20.0 if is_mobile else 12.0
+	var max_inset: float = 110.0 if is_mobile else 48.0
+	var safe_inset: float = min_inset
+	var safe_area: Rect2i = DisplayServer.get_display_safe_area()
+	var win_size: Vector2i = DisplayServer.window_get_size()
+	var vp: Viewport = get_viewport()
+	var vp_size: Vector2 = vp.get_visible_rect().size if vp != null else Vector2.ZERO
+	if safe_area.position.y > 0 and win_size.y > 0 and vp_size.y > 0.0:
+		var scale_y: float = vp_size.y / float(win_size.y)
+		if is_mobile:
+			safe_inset = float(safe_area.position.y) * scale_y + 8.0
+		else:
+			var win_pos: Vector2i = DisplayServer.window_get_position()
+			if win_pos.y < safe_area.position.y:
+				safe_inset = float(safe_area.position.y - win_pos.y) * scale_y + 8.0
+	return clampf(safe_inset, min_inset, max_inset)
+
+
+func _apply_top_safe_layout() -> void:
+	_safe_top_inset = _compute_safe_top_inset()
+	if _top_bar != null:
+		_top_bar.offset_top = _safe_top_inset
+		_top_bar.offset_bottom = _safe_top_inset + TOP_BAR_HEIGHT
+	var radio_top: float = _safe_top_inset + TOP_BAR_HEIGHT + 6.0
+	if _radio_panel != null:
+		_radio_panel.offset_top = radio_top
+		_radio_panel.offset_bottom = radio_top + RADIO_PANEL_HEIGHT
+	var banner_top: float = radio_top + RADIO_PANEL_HEIGHT + 6.0
+	if _banner_label != null:
+		_banner_label.offset_top = banner_top
+		_banner_label.offset_bottom = banner_top + BANNER_HEIGHT
+
+
 func _build_top_bar() -> void:
-	var bar := PanelContainer.new()
-	bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	bar.offset_left = 8
-	bar.offset_right = -8
-	bar.offset_top = 8
-	bar.offset_bottom = 84
-	bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.85), Color(0.15, 0.78, 0.95, 0.65), 12, 2, 10, 6))
-	_root_ui.add_child(bar)
+	_top_bar = PanelContainer.new()
+	_top_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_top_bar.offset_left = 8
+	_top_bar.offset_right = -8
+	_top_bar.offset_top = _safe_top_inset
+	_top_bar.offset_bottom = _safe_top_inset + TOP_BAR_HEIGHT
+	_top_bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.85), Color(0.15, 0.78, 0.95, 0.65), 12, 2, 10, 6))
+	_root_ui.add_child(_top_bar)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 4)
-	bar.add_child(vbox)
+	_top_bar.add_child(vbox)
 
 	var row1 := HBoxContainer.new()
-	row1.add_theme_constant_override("separation", 8)
+	row1.add_theme_constant_override("separation", 5)
 	vbox.add_child(row1)
 
 	_hp_label = Label.new()
@@ -168,7 +222,16 @@ func _build_top_bar() -> void:
 	sp1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row1.add_child(sp1)
 
-	var btn_style := _make_box_style(Color(0.12, 0.16, 0.25, 0.92), Color(0.35, 0.50, 0.72, 0.85), 6, 1, 8, 3)
+	var btn_style := _make_box_style(Color(0.12, 0.16, 0.25, 0.92), Color(0.35, 0.50, 0.72, 0.85), 6, 1, 6, 3)
+
+	_dict_top_btn = Button.new()
+	_dict_top_btn.text = "詞:英"
+	_dict_top_btn.focus_mode = Control.FOCUS_NONE
+	_dict_top_btn.add_theme_font_size_override("font_size", 13)
+	_dict_top_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+	_dict_top_btn.add_theme_stylebox_override("normal", btn_style)
+	_dict_top_btn.pressed.connect(_on_toggle_dict_mode)
+	row1.add_child(_dict_top_btn)
 
 	_hint_toggle_btn = Button.new()
 	_hint_toggle_btn.text = "提示:開"
@@ -217,15 +280,42 @@ func _build_top_bar() -> void:
 	_timer_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
 	row2.add_child(_timer_label)
 
+	var row3 := HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 8)
+	vbox.add_child(row3)
+
+	_bt_label = Label.new()
+	_bt_label.text = "連擊充能 0/15"
+	_bt_label.add_theme_font_size_override("font_size", 12)
+	_bt_label.add_theme_color_override("font_color", Color(0.85, 0.92, 1.0))
+	row3.add_child(_bt_label)
+
+	_bt_bar_bg_style = _make_box_style(Color(0.08, 0.11, 0.18, 0.92), Color(0.22, 0.36, 0.54, 0.75), 5, 1, 0, 0)
+	_bt_bar_charge_style = _make_box_style(Color(0.96, 0.66, 0.18, 0.96), Color(1.0, 0.88, 0.45, 0.95), 5, 1, 0, 0)
+	_bt_bar_active_style = _make_box_style(Color(0.18, 0.94, 1.0, 1.0), Color(0.76, 1.0, 1.0, 1.0), 5, 1, 0, 0)
+
+	_bt_bar = ProgressBar.new()
+	_bt_bar.min_value = 0.0
+	_bt_bar.max_value = 15.0
+	_bt_bar.value = 0.0
+	_bt_bar.show_percentage = false
+	_bt_bar.custom_minimum_size = Vector2(100, 10)
+	_bt_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bt_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_bt_bar.add_theme_stylebox_override("background", _bt_bar_bg_style)
+	_bt_bar.add_theme_stylebox_override("fill", _bt_bar_charge_style)
+	row3.add_child(_bt_bar)
+
 
 func _build_radio_panel() -> void:
 	# HK-AMS Cantonese Tactical Radio Briefing Box (appears cleanly during rail transitions)
+	var radio_top: float = _safe_top_inset + TOP_BAR_HEIGHT + 6.0
 	_radio_panel = PanelContainer.new()
 	_radio_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_radio_panel.offset_left = 10
 	_radio_panel.offset_right = -10
-	_radio_panel.offset_top = 90
-	_radio_panel.offset_bottom = 166
+	_radio_panel.offset_top = radio_top
+	_radio_panel.offset_bottom = radio_top + RADIO_PANEL_HEIGHT
 	_radio_panel.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.08, 0.14, 0.90), Color(0.18, 0.92, 0.78, 0.88), 10, 2, 12, 7))
 	_radio_panel.visible = false
 	_radio_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -250,12 +340,13 @@ func _build_radio_panel() -> void:
 
 
 func _build_banner() -> void:
+	var banner_top: float = _safe_top_inset + TOP_BAR_HEIGHT + 6.0 + RADIO_PANEL_HEIGHT + 6.0
 	_banner_label = Label.new()
 	_banner_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_banner_label.offset_left = 12
 	_banner_label.offset_right = -12
-	_banner_label.offset_top = 172
-	_banner_label.offset_bottom = 212
+	_banner_label.offset_top = banner_top
+	_banner_label.offset_bottom = banner_top + BANNER_HEIGHT
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.add_theme_font_size_override("font_size", 22)
 	_banner_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.22))
@@ -520,14 +611,26 @@ func _build_end_overlay() -> void:
 	vbox.add_child(bcenter)
 
 
+func _sync_dict_buttons() -> void:
+	if _use_cantonese_dict:
+		if _dict_start_btn != null:
+			_dict_start_btn.text = "詞庫模式：港式粵拼搞笑 (按此切換英文)"
+			_dict_start_btn.add_theme_color_override("font_color", Color(1.0, 0.86, 0.24))
+		if _dict_top_btn != null:
+			_dict_top_btn.text = "詞:粵"
+			_dict_top_btn.add_theme_color_override("font_color", Color(1.0, 0.86, 0.24))
+	else:
+		if _dict_start_btn != null:
+			_dict_start_btn.text = "詞庫模式：標準英文街機 (按此切換粵拼)"
+			_dict_start_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+		if _dict_top_btn != null:
+			_dict_top_btn.text = "詞:英"
+			_dict_top_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+
+
 func _on_toggle_dict_mode() -> void:
 	_use_cantonese_dict = not _use_cantonese_dict
-	if _use_cantonese_dict:
-		_dict_start_btn.text = "詞庫模式：港式粵拼搞笑 (按此切換英文)"
-		_dict_start_btn.add_theme_color_override("font_color", Color(1.0, 0.86, 0.24))
-	else:
-		_dict_start_btn.text = "詞庫模式：標準英文街機 (按此切換粵拼)"
-		_dict_start_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+	_sync_dict_buttons()
 	dict_mode_toggled.emit(_use_cantonese_dict)
 
 
@@ -606,7 +709,7 @@ func _highlight_next_key(next_ch: String) -> void:
 		_set_key_highlighted(_current_next_letter, true)
 
 
-func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: String, elapsed: float, shells: int) -> void:
+func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: String, elapsed: float, shells: int, bt_ttl: float = 0.0) -> void:
 	if hp != _last_hp:
 		_last_hp = hp
 		var hearts := ""
@@ -634,6 +737,30 @@ func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: Stri
 		var st := _shotgun_ready_style if shells > 0 else _shotgun_empty_style
 		_shotgun_btn.add_theme_stylebox_override("normal", st)
 		_shotgun_btn.add_theme_stylebox_override("hover", st)
+
+	var bt_active: bool = bt_ttl > 0.0
+	if bt_active:
+		if not _last_bt_active:
+			_last_bt_active = true
+			_last_bt_charge = -1
+			_bt_bar.add_theme_stylebox_override("fill", _bt_bar_active_style)
+			_bt_label.add_theme_color_override("font_color", Color(0.22, 0.96, 1.0))
+		var bt_tenths: int = maxi(1, int(ceilf(bt_ttl * 10.0)))
+		if bt_tenths != _last_bt_tenths:
+			_last_bt_tenths = bt_tenths
+			_bt_label.text = "★ 子彈時間 %.1fs" % (float(bt_tenths) * 0.1)
+			_bt_bar.value = clampf((bt_ttl / 4.5) * 15.0, 0.0, 15.0)
+	else:
+		var charge: int = combo % 15
+		if _last_bt_active:
+			_last_bt_active = false
+			_last_bt_tenths = -1
+			_bt_bar.add_theme_stylebox_override("fill", _bt_bar_charge_style)
+			_bt_label.add_theme_color_override("font_color", Color(0.85, 0.92, 1.0))
+		if charge != _last_bt_charge:
+			_last_bt_charge = charge
+			_bt_label.text = "連擊充能 %d/15" % charge
+			_bt_bar.value = float(charge)
 
 
 func show_radio(speaker: String, line: String, duration: float = 4.2) -> void:
