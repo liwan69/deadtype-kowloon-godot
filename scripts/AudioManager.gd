@@ -21,6 +21,8 @@ func _ready() -> void:
 		"hurt": "res://assets/audio/player_hurt.wav",
 		"thunder": "res://assets/audio/thunder.wav",
 		"rain": "res://assets/audio/rain_loop.wav",
+		"explosion": "res://assets/audio/explosion.wav",
+		"rescue": "res://assets/audio/rescue_chime.wav",
 	}
 
 	for key in files:

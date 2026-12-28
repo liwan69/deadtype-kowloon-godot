@@ -3,16 +3,18 @@ class_name Zombie3D
 
 ## Animated 3D Zombie powered by res://assets/models/zombie.glb
 ## - Automatically normalizes height & floor alignment for ANY Mixamo / Sketchfab .glb
-## - Auto-matches skeletal animations (walk / hit / attack / death)
-## - Adds visceral hit-stagger recoil, red damage flash, hitstop, 3D blood splatter bursts,
-##   and dramatic 3D death collapse + wet blood pool even on single-clip .glb models!
+## - Supports multi-phase Boss word chains (e.g. ["KOWLOON", "DEADTYPE", "NIGHTMARE"])
+## - Visceral hit-stagger recoil, red damage flash, hitstop, 3D blood splatter bursts,
+##   explosive knockback death, and 3D collapse + wet blood pool!
 
 signal reached_player(zombie: Zombie3D)
+signal phase_broken(zombie: Zombie3D, remaining_phases: int)
 signal died(zombie: Zombie3D)
 
 @export var model_path: String = "res://assets/models/zombie.glb"
 @export var model_facing_offset_deg: float = 0.0
 
+var word_queue: Array[String] = []
 var word: String = "DEAD"
 var typed_count: int = 0
 var display_name: String = "旺角喪屍"
@@ -45,13 +47,22 @@ var _using_native_death: bool = false
 var _walk_sway_t: float = 0.0
 
 
-func setup(p_word: String, p_name: String, p_speed: float, p_height: float = 1.82, p_alpha: bool = false) -> void:
-	word = p_word.to_upper()
+func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.82, p_alpha: bool = false) -> void:
+	word_queue.clear()
+	for w in p_words:
+		word_queue.append(String(w).to_upper())
+	if word_queue.is_empty():
+		word_queue.append("DEAD")
+	word = word_queue[0]
 	typed_count = 0
 	display_name = p_name
 	move_speed = p_speed
 	target_height = p_height
 	is_alpha = p_alpha
+
+
+func get_remaining_phases() -> int:
+	return word_queue.size()
 
 
 func _ready() -> void:
@@ -62,7 +73,7 @@ func _ready() -> void:
 	_flash_mat.albedo_color = Color(1.0, 0.18, 0.16)
 	_flash_mat.emission_enabled = true
 	_flash_mat.emission = Color(1.0, 0.12, 0.1)
-	_flash_mat.emission_energy_multiplier = 2.4
+	_flash_mat.emission_energy_multiplier = 2.2
 
 	_load_glb_model()
 	_build_subtle_lock_reticle()
@@ -77,7 +88,6 @@ func _load_glb_model() -> void:
 			var inst := packed.instantiate()
 			_model_pivot.add_child(inst)
 
-			# Collect meshes & compute true cumulative local AABB for auto-scaling
 			_collect_meshes(inst)
 			var bounds := _compute_recursive_aabb(inst, Transform3D.IDENTITY)
 			if bounds.size.y > 0.01:
@@ -91,14 +101,12 @@ func _load_glb_model() -> void:
 			if absf(model_facing_offset_deg) > 0.01:
 				inst.rotation_degrees.y += model_facing_offset_deg
 
-			# Discover AnimationPlayer & auto-match clips
 			_anim_player = _find_anim_player(inst)
 			if _anim_player:
 				_map_animations()
 				_play_walk()
 			return
 
-	# Safe fallback placeholder if user temporarily removes zombie.glb
 	var cap := MeshInstance3D.new()
 	var cm := CapsuleMesh.new()
 	cm.radius = 0.28
@@ -184,19 +192,18 @@ func _play_walk() -> void:
 
 
 func _build_subtle_lock_reticle() -> void:
-	# Clean, non-cluttered 3D neon diamond indicator over the chest when locked
 	_lock_ring = MeshInstance3D.new()
 	var tm := TorusMesh.new()
 	tm.inner_radius = 0.20
 	tm.outer_radius = 0.24
-	tm.rings = 16
-	tm.ring_segments = 10
+	tm.rings = 14
+	tm.ring_segments = 8
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.albedo_color = Color(1.0, 0.86, 0.15)
 	mat.emission_enabled = true
 	mat.emission = Color(1.0, 0.72, 0.1)
-	mat.emission_energy_multiplier = 3.2
+	mat.emission_energy_multiplier = 2.4
 	_lock_ring.mesh = tm
 	_lock_ring.material_override = mat
 	_lock_ring.position = Vector3(0.0, target_height * 0.66, 0.34)
@@ -208,8 +215,8 @@ func _build_subtle_lock_reticle() -> void:
 func _add_alpha_crimson_aura() -> void:
 	var aura := OmniLight3D.new()
 	aura.light_color = Color(1.0, 0.12, 0.15)
-	aura.light_energy = 2.6
-	aura.omni_range = 4.5
+	aura.light_energy = 2.4
+	aura.omni_range = 4.2
 	aura.position = Vector3(0.0, target_height * 0.75, 0.25)
 	add_child(aura)
 
@@ -249,31 +256,52 @@ func apply_letter_hit() -> bool:
 		return false
 	typed_count += 1
 
-	var is_kill := typed_count >= word.length()
-	var impact_pos := get_head_world_position() if is_kill else get_hit_world_position()
+	var word_finished := typed_count >= word.length()
+	var impact_pos := get_head_world_position() if word_finished else get_hit_world_position()
 
 	# Knockback push away from player
 	var away := (global_position - _player_target)
 	away.y = 0.0
 	if away.length() > 0.01:
-		global_position += away.normalized() * (0.42 if is_kill else 0.20)
+		global_position += away.normalized() * (0.55 if word_finished else 0.20)
 
-	# Visceral hit-stagger recoil + flash + hitstop + 3D blood burst!
-	_stagger_timer = 0.24
+	_stagger_timer = 0.30 if word_finished else 0.22
 	_stagger_dir = -1.0 if randf() < 0.5 else 1.0
-	_hitstop_timer = 0.045
-	_flash_timer = 0.095
+	_hitstop_timer = 0.055 if word_finished else 0.04
+	_flash_timer = 0.11 if word_finished else 0.085
 	_set_damage_flash(true)
 
-	if is_kill:
-		_spawn_blood_burst(impact_pos, 42, 4.6)
-		_trigger_death()
-		return true
+	if word_finished:
+		word_queue.remove_at(0)
+		if word_queue.is_empty():
+			_spawn_blood_burst(impact_pos, 38, 4.6)
+			_trigger_death()
+			return true
+		else:
+			# Multi-phase Boss weakpoint broken -> heavy blood burst & advance to next word!
+			word = word_queue[0]
+			typed_count = 0
+			_spawn_blood_burst(impact_pos, 32, 4.2)
+			phase_broken.emit(self, word_queue.size())
+			return false
 	else:
-		_spawn_blood_burst(impact_pos, 20, 3.2)
+		_spawn_blood_burst(impact_pos, 16, 3.0)
 		if _anim_player and not _hit_anim.is_empty():
 			_anim_player.play(_hit_anim, 0.05)
 		return false
+
+
+func force_explode_kill(blast_origin: Vector3) -> void:
+	if is_dead:
+		return
+	var away := (global_position - blast_origin)
+	away.y = 0.0
+	if away.length() > 0.01:
+		global_position += away.normalized() * 1.15
+	_flash_timer = 0.18
+	_set_damage_flash(true)
+	_spawn_blood_burst(get_hit_world_position(), 32, 5.2)
+	_trigger_death()
 
 
 func _trigger_death() -> void:
@@ -309,7 +337,7 @@ func _spawn_blood_burst(world_pos: Vector3, count: int, speed: float) -> void:
 	p.one_shot = true
 	p.explosiveness = 0.92
 	p.amount = count
-	p.lifetime = 0.52
+	p.lifetime = 0.48
 	p.direction = Vector3(0.0, 0.55, -0.8)
 	p.spread = 68.0
 	p.gravity = Vector3(0.0, -13.5, 0.0)
@@ -334,7 +362,7 @@ func _spawn_blood_burst(world_pos: Vector3, count: int, speed: float) -> void:
 	p.global_position = world_pos
 	p.emitting = true
 
-	var cleanup := get_tree().create_timer(0.85)
+	var cleanup := get_tree().create_timer(0.8)
 	cleanup.timeout.connect(func():
 		if is_instance_valid(p):
 			p.queue_free()
@@ -363,20 +391,17 @@ func _spawn_blood_pool() -> void:
 
 
 func _process(delta: float) -> void:
-	# Damage red flash decay
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
 		if _flash_timer <= 0.0:
 			_set_damage_flash(false)
 
-	# Spin subtle lock reticle
 	if _lock_ring and _lock_ring.visible:
 		_lock_ring.rotate_y(delta * 3.5)
 
 	if is_dead:
 		_death_timer += delta
 		if not _using_native_death:
-			# Dramatic procedural 3D backward collapse onto wet asphalt
 			var t := clampf(_death_timer / 0.46, 0.0, 1.0)
 			var ease_t := t * t
 			_model_pivot.rotation_degrees = Vector3(
@@ -387,14 +412,12 @@ func _process(delta: float) -> void:
 			_model_pivot.position.y = lerpf(0.0, 0.16, ease_t)
 		return
 
-	# Brief hitstop punch on bullet impact
 	if _hitstop_timer > 0.0:
 		_hitstop_timer -= delta
 		if _anim_player:
 			_anim_player.speed_scale = 0.05
 		return
 
-	# Hit-stagger torso snapback & recovery
 	if _stagger_timer > 0.0:
 		_stagger_timer -= delta
 		var k := clampf(_stagger_timer / 0.24, 0.0, 1.0)
@@ -404,7 +427,6 @@ func _process(delta: float) -> void:
 			_play_walk()
 		return
 
-	# Face player (+Z front) & advance relentlessly down the alley
 	var flat_target := Vector3(_player_target.x, global_position.y, _player_target.z)
 	var to_player := flat_target - global_position
 	var dist := to_player.length()
@@ -417,7 +439,6 @@ func _process(delta: float) -> void:
 	if dist > 1.75:
 		global_position += to_player.normalized() * move_speed * delta
 	else:
-		# Lunge attack when within clawing range!
 		_attack_cooldown -= delta
 		if _attack_cooldown <= 0.0:
 			_attack_cooldown = 1.65

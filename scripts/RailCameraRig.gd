@@ -92,16 +92,16 @@ func _build_camera_and_lights() -> void:
 
 func _build_rain_emitter() -> void:
 	rain_particles = CPUParticles3D.new()
-	rain_particles.amount = 340
-	rain_particles.lifetime = 0.85
-	rain_particles.preprocess = 0.8
+	rain_particles.amount = 110
+	rain_particles.lifetime = 0.78
+	rain_particles.preprocess = 0.5
 	rain_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-	rain_particles.emission_box_extents = Vector3(6.5, 0.6, 8.5)
+	rain_particles.emission_box_extents = Vector3(5.5, 0.5, 7.5)
 	rain_particles.direction = Vector3(-0.08, -1.0, 0.04)
 	rain_particles.spread = 4.0
 	rain_particles.gravity = Vector3(0.0, -14.0, 0.0)
 	rain_particles.initial_velocity_min = 12.0
-	rain_particles.initial_velocity_max = 16.5
+	rain_particles.initial_velocity_max = 16.0
 
 	var drop_mesh := BoxMesh.new()
 	drop_mesh.size = Vector3(0.012, 0.42, 0.012)
@@ -333,13 +333,19 @@ func _process(delta: float) -> void:
 	camera.position = Vector3(bob_x, bob_y, 0.0) + shake_offset
 	_update_camera_look(delta)
 
-	# 3. Pistol recoil & blowback slide recovery
+	# 3. Portrait-aware FOV + Pistol recoil & blowback slide recovery
+	var vp := get_viewport().get_visible_rect().size
+	var is_portrait := vp.y > vp.x
+	camera.fov = 74.0 if is_portrait else 65.0
+	var gun_base_x := 0.13 if is_portrait else 0.24
+	var gun_base_y := -0.14 if is_portrait else -0.22
+
 	if _recoil_amount > 0.001:
 		_recoil_amount = lerpf(_recoil_amount, 0.0, minf(1.0, delta * 18.0))
 	pistol_pivot.position = Vector3(
-		0.24 + bob_x * 0.35,
-		-0.22 + bob_y * 0.35 + _recoil_amount * 0.032,
-		-0.44 + _recoil_amount * 0.065
+		gun_base_x + bob_x * 0.35,
+		gun_base_y + bob_y * 0.35 + _recoil_amount * 0.032,
+		-0.42 + _recoil_amount * 0.065
 	)
 	pistol_pivot.rotation_degrees = Vector3(_recoil_amount * 15.0, -3.5, _recoil_amount * -4.0)
 	pistol_slide.position.z = -0.025 + _recoil_amount * 0.055

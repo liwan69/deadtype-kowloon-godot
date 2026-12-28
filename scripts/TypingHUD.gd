@@ -1,25 +1,28 @@
 extends CanvasLayer
 class_name TypingHUD
 
-## Rock-solid FIXED Typing HUD (never jumps around screen!)
-## + Zero-latency built-in Arcade QWERTY touch keyboard for iPhone Xogot / Android
-## + Full physical keyboard support for PC/Mac/Bluetooth keyboards.
+## Rock-solid FIXED Typing HUD (zero jumping, zero per-frame layout stutter!)
+## - Uses bundled res://assets/fonts/hk_arcade_bold.otf (100% visible on iPhone Xogot!)
+## - Dirty-checked updates (0 Theme/StyleBox rebuilds on idle frames -> silky 60 FPS!)
+## - Built-in zero-latency portrait/landscape Arcade QWERTY touch keyboard + physical A-Z
 
 signal letter_pressed(ch: String)
 signal start_requested
 signal restart_requested
 
+var _root_ui: Control
 var _hp_label: Label
 var _score_label: Label
 var _phase_label: Label
 var _timer_label: Label
 var _banner_label: Label
 
+var _event_label: Label
+var _queue_label: Label
 var _typing_panel: PanelContainer
 var _target_meta_label: Label
 var _danger_bar: ProgressBar
 var _word_rich: RichTextLabel
-var _queue_label: Label
 
 var _kbd_container: PanelContainer
 var _kbd_toggle_btn: Button
@@ -43,24 +46,37 @@ var _banner_ttl: float = 0.0
 var _wrong_flash_ttl: float = 0.0
 var _typing_panel_normal_style: StyleBoxFlat
 var _typing_panel_error_style: StyleBoxFlat
+var _typing_panel_lpg_style: StyleBoxFlat
 
-
-var _root_ui: Control
+# Dirty-check caches to eliminate per-frame UI rebuild lag on mobile!
+var _last_hp: int = -1
+var _last_score: int = -1
+var _last_combo: int = -1
+var _last_phase: String = ""
+var _last_timer_tenths: int = -1
+var _last_word_bbcode: String = ""
+var _last_meta_text: String = ""
+var _last_queue_text: String = ""
+var _last_event_text: String = ""
+var _last_lpg_locked: bool = false
 
 
 func _ready() -> void:
 	layer = 10
 	_show_keyboard = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile") or OS.has_feature("ios") or OS.has_feature("android")
 
-	# Root UI container with native CJK SystemFont so Cantonese text renders crisply on iPhone Xogot, macOS, Windows, and Android!
 	_root_ui = Control.new()
 	_root_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root_ui.mouse_filter = Control.MOUSE_FILTER_PASS
-	var sys_font := SystemFont.new()
-	sys_font.font_names = PackedStringArray(["PingFang HK", "PingFang TC", "Heiti TC", "Noto Sans CJK HK", "Noto Sans CJK TC", "Microsoft JhengHei", "sans-serif"])
-	var ui_theme := Theme.new()
-	ui_theme.default_font = sys_font
-	_root_ui.theme = ui_theme
+
+	# Load bundled real OTF font (guaranteed crisp on iPhone Xogot & PC!)
+	var font_path := "res://assets/fonts/hk_arcade_bold.otf"
+	if ResourceLoader.exists(font_path):
+		var f := load(font_path) as Font
+		if f != null:
+			var ui_theme := Theme.new()
+			ui_theme.default_font = f
+			_root_ui.theme = ui_theme
 	add_child(_root_ui)
 
 	_build_hurt_overlay()
@@ -72,16 +88,16 @@ func _ready() -> void:
 	_apply_keyboard_visibility()
 
 
-func _make_box_style(bg: Color, border: Color, radius: int = 10, border_w: int = 2) -> StyleBoxFlat:
+func _make_box_style(bg: Color, border: Color, radius: int = 10, border_w: int = 2, pad_x: int = 10, pad_y: int = 6) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(border_w)
 	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
+	sb.content_margin_left = pad_x
+	sb.content_margin_right = pad_x
+	sb.content_margin_top = pad_y
+	sb.content_margin_bottom = pad_y
 	return sb
 
 
@@ -96,118 +112,153 @@ func _build_hurt_overlay() -> void:
 func _build_top_bar() -> void:
 	var bar := PanelContainer.new()
 	bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	bar.offset_left = 10
-	bar.offset_right = -10
+	bar.offset_left = 8
+	bar.offset_right = -8
 	bar.offset_top = 8
-	bar.offset_bottom = 58
-	bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.04, 0.05, 0.09, 0.80), Color(0.15, 0.78, 0.95, 0.55), 12, 2))
+	bar.offset_bottom = 84
+	bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.84), Color(0.15, 0.78, 0.95, 0.6), 12, 2, 10, 6))
 	_root_ui.add_child(bar)
 
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 10)
-	bar.add_child(hbox)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 4)
+	bar.add_child(vbox)
+
+	# Row 1: HP, Score/Combo, Buttons
+	var row1 := HBoxContainer.new()
+	row1.add_theme_constant_override("separation", 8)
+	vbox.add_child(row1)
 
 	_hp_label = Label.new()
-	_hp_label.text = "HP ♥♥♥♥♥"
+	_hp_label.text = "♥♥♥♥♥"
 	_hp_label.add_theme_font_size_override("font_size", 18)
-	_hp_label.add_theme_color_override("font_color", Color(1.0, 0.30, 0.42))
-	hbox.add_child(_hp_label)
+	_hp_label.add_theme_color_override("font_color", Color(1.0, 0.28, 0.42))
+	row1.add_child(_hp_label)
 
 	_score_label = Label.new()
-	_score_label.text = "SCORE 0 | x0"
+	_score_label.text = "0 | x0"
 	_score_label.add_theme_font_size_override("font_size", 16)
 	_score_label.add_theme_color_override("font_color", Color(0.95, 0.96, 1.0))
-	hbox.add_child(_score_label)
+	row1.add_child(_score_label)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hbox.add_child(spacer)
+	var sp1 := Control.new()
+	sp1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row1.add_child(sp1)
 
-	_phase_label = Label.new()
-	_phase_label.text = "BEAT 1/3 旺角霓虹巷口"
-	_phase_label.add_theme_font_size_override("font_size", 16)
-	_phase_label.add_theme_color_override("font_color", Color(0.25, 0.92, 1.0))
-	hbox.add_child(_phase_label)
-
-	_timer_label = Label.new()
-	_timer_label.text = "00.0s"
-	_timer_label.add_theme_font_size_override("font_size", 16)
-	_timer_label.add_theme_color_override("font_color", Color(1.0, 0.84, 0.25))
-	hbox.add_child(_timer_label)
+	var btn_style := _make_box_style(Color(0.12, 0.16, 0.25, 0.92), Color(0.35, 0.50, 0.72, 0.85), 6, 1, 8, 3)
 
 	_hint_toggle_btn = Button.new()
 	_hint_toggle_btn.text = "提示:開"
 	_hint_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_hint_toggle_btn.add_theme_font_size_override("font_size", 13)
+	_hint_toggle_btn.add_theme_color_override("font_color", Color(1.0, 0.92, 0.55))
+	_hint_toggle_btn.add_theme_stylebox_override("normal", btn_style)
 	_hint_toggle_btn.pressed.connect(_on_toggle_hint)
-	hbox.add_child(_hint_toggle_btn)
+	row1.add_child(_hint_toggle_btn)
 
 	_kbd_toggle_btn = Button.new()
-	_kbd_toggle_btn.text = "鍵盤"
+	_kbd_toggle_btn.text = "鍵盤:開"
 	_kbd_toggle_btn.focus_mode = Control.FOCUS_NONE
+	_kbd_toggle_btn.add_theme_font_size_override("font_size", 13)
+	_kbd_toggle_btn.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0))
+	_kbd_toggle_btn.add_theme_stylebox_override("normal", btn_style)
 	_kbd_toggle_btn.pressed.connect(_on_toggle_keyboard)
-	hbox.add_child(_kbd_toggle_btn)
+	row1.add_child(_kbd_toggle_btn)
 
 	var retry_btn := Button.new()
 	retry_btn.text = "重玩"
 	retry_btn.focus_mode = Control.FOCUS_NONE
+	retry_btn.add_theme_font_size_override("font_size", 13)
+	retry_btn.add_theme_color_override("font_color", Color(1.0, 0.75, 0.80))
+	retry_btn.add_theme_stylebox_override("normal", btn_style)
 	retry_btn.pressed.connect(func(): restart_requested.emit())
-	hbox.add_child(retry_btn)
+	row1.add_child(retry_btn)
+
+	# Row 2: Beat name + timer
+	var row2 := HBoxContainer.new()
+	row2.add_theme_constant_override("separation", 8)
+	vbox.add_child(row2)
+
+	_phase_label = Label.new()
+	_phase_label.text = "BEAT 1/5 旺角霓虹巷口"
+	_phase_label.add_theme_font_size_override("font_size", 15)
+	_phase_label.add_theme_color_override("font_color", Color(0.25, 0.92, 1.0))
+	row2.add_child(_phase_label)
+
+	var sp2 := Control.new()
+	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row2.add_child(sp2)
+
+	_timer_label = Label.new()
+	_timer_label.text = "00.0s"
+	_timer_label.add_theme_font_size_override("font_size", 15)
+	_timer_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.25))
+	row2.add_child(_timer_label)
 
 
 func _build_banner() -> void:
 	_banner_label = Label.new()
-	_banner_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	_banner_label.offset_left = -280
-	_banner_label.offset_right = 280
-	_banner_label.offset_top = 68
-	_banner_label.offset_bottom = 108
+	_banner_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_banner_label.offset_left = 12
+	_banner_label.offset_right = -12
+	_banner_label.offset_top = 92
+	_banner_label.offset_bottom = 132
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.add_theme_font_size_override("font_size", 22)
 	_banner_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.22))
-	_banner_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	_banner_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
 	_banner_label.add_theme_constant_override("outline_size", 6)
 	_banner_label.text = ""
 	_root_ui.add_child(_banner_label)
 
 
 func _build_bottom_dock() -> void:
-	# Fixed bottom container: holds Queue pill + Fixed Typing Box + Optional Touch Keyboard
 	var dock := VBoxContainer.new()
 	dock.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	dock.offset_left = 10
-	dock.offset_right = -10
+	dock.offset_left = 6
+	dock.offset_right = -6
 	dock.offset_bottom = -8
-	dock.offset_top = -325
+	dock.offset_top = -365
 	dock.alignment = BoxContainer.ALIGNMENT_END
-	dock.add_theme_constant_override("separation", 6)
+	dock.add_theme_constant_override("separation", 5)
 	dock.mouse_filter = Control.MOUSE_FILTER_PASS
 	_root_ui.add_child(dock)
 
-	# Secondary queue display (fixed above typing box)
+	# Special Event Banner (LPG Tank / Hostage Rescue)
+	_event_label = Label.new()
+	_event_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_event_label.add_theme_font_size_override("font_size", 15)
+	_event_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.18))
+	_event_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
+	_event_label.add_theme_constant_override("outline_size", 4)
+	_event_label.text = ""
+	dock.add_child(_event_label)
+
+	# Secondary target word queue
 	_queue_label = Label.new()
 	_queue_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_queue_label.add_theme_font_size_override("font_size", 14)
-	_queue_label.add_theme_color_override("font_color", Color(0.75, 0.86, 0.98, 0.92))
-	_queue_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.9))
+	_queue_label.add_theme_color_override("font_color", Color(0.76, 0.88, 1.0))
+	_queue_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
 	_queue_label.add_theme_constant_override("outline_size", 4)
 	_queue_label.text = ""
 	dock.add_child(_queue_label)
 
-	# Center wrapper for FIXED Typing Box
+	# Fixed Typing Box (NEVER JUMPS!)
 	var center := CenterContainer.new()
 	center.mouse_filter = Control.MOUSE_FILTER_PASS
 	dock.add_child(center)
 
-	_typing_panel_normal_style = _make_box_style(Color(0.04, 0.05, 0.10, 0.88), Color(1.0, 0.22, 0.56, 0.92), 14, 3)
-	_typing_panel_error_style = _make_box_style(Color(0.28, 0.04, 0.06, 0.94), Color(1.0, 0.16, 0.16, 1.0), 14, 3)
+	_typing_panel_normal_style = _make_box_style(Color(0.04, 0.05, 0.10, 0.90), Color(1.0, 0.22, 0.56, 0.95), 14, 3, 14, 8)
+	_typing_panel_error_style = _make_box_style(Color(0.32, 0.04, 0.06, 0.95), Color(1.0, 0.16, 0.16, 1.0), 14, 3, 14, 8)
+	_typing_panel_lpg_style = _make_box_style(Color(0.18, 0.08, 0.02, 0.94), Color(1.0, 0.72, 0.10, 1.0), 14, 3, 14, 8)
 
 	_typing_panel = PanelContainer.new()
-	_typing_panel.custom_minimum_size = Vector2(360, 88)
+	_typing_panel.custom_minimum_size = Vector2(348, 92)
 	_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
 	center.add_child(_typing_panel)
 
 	var tvbox := VBoxContainer.new()
-	tvbox.add_theme_constant_override("separation", 4)
+	tvbox.add_theme_constant_override("separation", 3)
 	_typing_panel.add_child(tvbox)
 
 	var meta_row := HBoxContainer.new()
@@ -224,7 +275,7 @@ func _build_bottom_dock() -> void:
 	meta_row.add_child(sp)
 
 	_danger_bar = ProgressBar.new()
-	_danger_bar.custom_minimum_size = Vector2(120, 14)
+	_danger_bar.custom_minimum_size = Vector2(96, 13)
 	_danger_bar.min_value = 0.0
 	_danger_bar.max_value = 100.0
 	_danger_bar.value = 0.0
@@ -241,14 +292,14 @@ func _build_bottom_dock() -> void:
 	_word_rich.text = "[center][color=#7f9bb8]ADVANCING...[/color][/center]"
 	tvbox.add_child(_word_rich)
 
-	# Built-in Zero-Latency Arcade QWERTY Keyboard (for iPhone Xogot / Android)
+	# Built-in Zero-Latency Arcade QWERTY Keyboard
 	_kbd_container = PanelContainer.new()
-	_kbd_container.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.86), Color(0.22, 0.28, 0.42, 0.8), 14, 2))
+	_kbd_container.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.90), Color(0.22, 0.30, 0.45, 0.85), 14, 2, 6, 6))
 	dock.add_child(_kbd_container)
 
-	_key_normal_style = _make_box_style(Color(0.11, 0.13, 0.20, 0.96), Color(0.32, 0.38, 0.54, 0.9), 8, 2)
-	_key_hint_style = _make_box_style(Color(0.38, 0.28, 0.04, 0.98), Color(1.0, 0.85, 0.18, 1.0), 8, 3)
-	_key_pressed_style = _make_box_style(Color(0.95, 0.18, 0.48, 1.0), Color(1.0, 0.88, 0.4, 1.0), 8, 2)
+	_key_normal_style = _make_box_style(Color(0.12, 0.15, 0.23, 0.98), Color(0.36, 0.44, 0.62, 0.9), 8, 2, 2, 2)
+	_key_hint_style = _make_box_style(Color(1.0, 0.82, 0.14, 1.0), Color(1.0, 0.96, 0.65, 1.0), 8, 3, 2, 2)
+	_key_pressed_style = _make_box_style(Color(0.95, 0.18, 0.48, 1.0), Color(1.0, 0.88, 0.4, 1.0), 8, 2, 2, 2)
 
 	var kvbox := VBoxContainer.new()
 	kvbox.add_theme_constant_override("separation", 5)
@@ -267,14 +318,15 @@ func _build_bottom_dock() -> void:
 			var btn := Button.new()
 			btn.text = ch
 			btn.focus_mode = Control.FOCUS_NONE
-			btn.custom_minimum_size = Vector2(28, 48)
+			btn.custom_minimum_size = Vector2(28, 52)
 			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			btn.add_theme_font_size_override("font_size", 21)
-			btn.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+			btn.add_theme_font_size_override("font_size", 22)
+			btn.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0))
+			btn.add_theme_color_override("font_hover_color", Color(0.97, 0.98, 1.0))
+			btn.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0))
 			btn.add_theme_stylebox_override("normal", _key_normal_style)
 			btn.add_theme_stylebox_override("hover", _key_normal_style)
 			btn.add_theme_stylebox_override("pressed", _key_pressed_style)
-			# Zero-latency firing on press down!
 			btn.button_down.connect(_on_virtual_key_down.bind(ch))
 			rhbox.add_child(btn)
 			_key_buttons[ch] = btn
@@ -282,7 +334,7 @@ func _build_bottom_dock() -> void:
 
 func _build_start_overlay() -> void:
 	_start_overlay = ColorRect.new()
-	_start_overlay.color = Color(0.02, 0.025, 0.05, 0.72)
+	_start_overlay.color = Color(0.02, 0.025, 0.05, 0.78)
 	_start_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root_ui.add_child(_start_overlay)
 
@@ -291,8 +343,8 @@ func _build_start_overlay() -> void:
 	_start_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(360, 280)
-	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.06, 0.12, 0.95), Color(1.0, 0.2, 0.55, 0.95), 18, 3))
+	card.custom_minimum_size = Vector2(346, 300)
+	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.06, 0.12, 0.96), Color(1.0, 0.2, 0.55, 0.95), 18, 3, 18, 18))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -301,23 +353,24 @@ func _build_start_overlay() -> void:
 	card.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "DEADTYPE: KOWLOON REBORN"
+	title.text = "DEADTYPE: KOWLOON"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 28)
+	title.add_theme_font_size_override("font_size", 26)
 	title.add_theme_color_override("font_color", Color(1.0, 0.25, 0.58))
 	vbox.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "30 秒旺角霓虹雨夜窄巷 3D 試玩切片\n第一身軌道運鏡 × 90° 轉角突襲 × 固定打字射擊\n\n電腦直接打 A-Z  |  iPhone/Xogot 用底部內建鍵盤"
+	sub.text = "旺角霓虹雨夜窄巷 3D v2.0\n5 大關卡事件：紅的士巷口 → 引爆石油氣罐\n→ 90° 轉角突襲 → 拯救人質 → 3 階段屍王決戰"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 16)
-	sub.add_theme_color_override("font_color", Color(0.84, 0.92, 1.0))
+	sub.add_theme_font_size_override("font_size", 15)
+	sub.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0))
 	vbox.add_child(sub)
 
 	var btn := Button.new()
-	btn.text = "▶  開始 30 秒旺角窄巷行動"
-	btn.custom_minimum_size = Vector2(300, 56)
+	btn.text = "▶ 開始旺角窄巷行動"
+	btn.custom_minimum_size = Vector2(280, 56)
 	btn.add_theme_font_size_override("font_size", 20)
+	btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
 	btn.add_theme_stylebox_override("normal", _make_box_style(Color(0.92, 0.14, 0.45, 1.0), Color(1.0, 0.85, 0.35, 1.0), 12, 2))
 	btn.add_theme_stylebox_override("hover", _make_box_style(Color(1.0, 0.24, 0.55, 1.0), Color(1.0, 0.92, 0.5, 1.0), 12, 2))
 	btn.pressed.connect(func():
@@ -331,7 +384,7 @@ func _build_start_overlay() -> void:
 
 func _build_end_overlay() -> void:
 	_end_overlay = ColorRect.new()
-	_end_overlay.color = Color(0.02, 0.025, 0.05, 0.78)
+	_end_overlay.color = Color(0.02, 0.025, 0.05, 0.82)
 	_end_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_end_overlay.visible = false
 	_root_ui.add_child(_end_overlay)
@@ -341,8 +394,8 @@ func _build_end_overlay() -> void:
 	_end_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(360, 270)
-	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.07, 0.13, 0.96), Color(0.15, 0.92, 1.0, 0.95), 18, 3))
+	card.custom_minimum_size = Vector2(346, 290)
+	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.07, 0.13, 0.96), Color(0.15, 0.92, 1.0, 0.95), 18, 3, 18, 18))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
@@ -353,20 +406,21 @@ func _build_end_overlay() -> void:
 	_end_title = Label.new()
 	_end_title.text = "旺角窄巷肅清完成！"
 	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_end_title.add_theme_font_size_override("font_size", 32)
+	_end_title.add_theme_font_size_override("font_size", 26)
 	_end_title.add_theme_color_override("font_color", Color(0.25, 1.0, 0.65))
 	vbox.add_child(_end_title)
 
 	_end_stats = Label.new()
 	_end_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_end_stats.add_theme_font_size_override("font_size", 19)
+	_end_stats.add_theme_font_size_override("font_size", 17)
 	_end_stats.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
 	vbox.add_child(_end_stats)
 
 	var btn := Button.new()
-	btn.text = "↻  再玩一次 30 秒試玩切片"
-	btn.custom_minimum_size = Vector2(300, 56)
-	btn.add_theme_font_size_override("font_size", 21)
+	btn.text = "▶ 再玩一次"
+	btn.custom_minimum_size = Vector2(260, 54)
+	btn.add_theme_font_size_override("font_size", 20)
+	btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
 	btn.add_theme_stylebox_override("normal", _make_box_style(Color(0.08, 0.62, 0.85, 1.0), Color(0.75, 0.98, 1.0, 1.0), 12, 2))
 	btn.pressed.connect(func():
 		_end_overlay.visible = false
@@ -412,7 +466,9 @@ func _on_toggle_keyboard() -> void:
 func _on_toggle_hint() -> void:
 	_show_key_hint = not _show_key_hint
 	_hint_toggle_btn.text = "提示:開" if _show_key_hint else "提示:關"
-	_highlight_next_key(_current_next_letter)
+	var prev := _current_next_letter
+	_current_next_letter = ""
+	_highlight_next_key(prev)
 
 
 func _apply_keyboard_visibility() -> void:
@@ -420,57 +476,113 @@ func _apply_keyboard_visibility() -> void:
 	_kbd_toggle_btn.text = "鍵盤:開" if _show_keyboard else "鍵盤:關"
 
 
+func _set_key_highlighted(k: String, on: bool) -> void:
+	if not _key_buttons.has(k):
+		return
+	var btn: Button = _key_buttons[k]
+	if on:
+		btn.add_theme_stylebox_override("normal", _key_hint_style)
+		btn.add_theme_stylebox_override("hover", _key_hint_style)
+		btn.add_theme_color_override("font_color", Color(0.05, 0.05, 0.08))
+		btn.add_theme_color_override("font_hover_color", Color(0.05, 0.05, 0.08))
+	else:
+		btn.add_theme_stylebox_override("normal", _key_normal_style)
+		btn.add_theme_stylebox_override("hover", _key_normal_style)
+		btn.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0))
+		btn.add_theme_color_override("font_hover_color", Color(0.97, 0.98, 1.0))
+
+
 func _highlight_next_key(next_ch: String) -> void:
-	_current_next_letter = next_ch
-	for k in _key_buttons:
-		var btn: Button = _key_buttons[k]
-		if _show_key_hint and k == next_ch:
-			btn.add_theme_stylebox_override("normal", _key_hint_style)
-			btn.add_theme_stylebox_override("hover", _key_hint_style)
-		else:
-			btn.add_theme_stylebox_override("normal", _key_normal_style)
-			btn.add_theme_stylebox_override("hover", _key_normal_style)
+	var target_ch := next_ch if _show_key_hint else ""
+	if target_ch == _current_next_letter:
+		return
+	if not _current_next_letter.is_empty():
+		_set_key_highlighted(_current_next_letter, false)
+	_current_next_letter = target_ch
+	if not _current_next_letter.is_empty():
+		_set_key_highlighted(_current_next_letter, true)
 
 
 func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: String, elapsed: float) -> void:
-	var hearts := ""
-	for i in range(max_hp):
-		hearts += "♥" if i < hp else "♡"
-	_hp_label.text = "HP " + hearts
-	_score_label.text = "SCORE %d  |  COMBO x%d" % [score, combo]
-	_phase_label.text = phase_text
-	_timer_label.text = "%.1fs" % elapsed
+	if hp != _last_hp:
+		_last_hp = hp
+		var hearts := ""
+		for i in range(max_hp):
+			hearts += "♥" if i < hp else "♡"
+		_hp_label.text = hearts
+
+	if score != _last_score or combo != _last_combo:
+		_last_score = score
+		_last_combo = combo
+		_score_label.text = "%d | x%d" % [score, combo]
+
+	if phase_text != _last_phase:
+		_last_phase = phase_text
+		_phase_label.text = phase_text
+
+	var tenths := int(elapsed * 10.0)
+	if tenths != _last_timer_tenths:
+		_last_timer_tenths = tenths
+		_timer_label.text = "%.1fs" % (float(tenths) * 0.1)
 
 
-func update_target_display(locked_zombie: Zombie3D, other_words: Array[String]) -> void:
-	if locked_zombie == null or locked_zombie.is_dead:
-		_target_meta_label.text = "第一身推進中 — 留意前方轉角"
+func set_event_hint(msg: String) -> void:
+	if msg != _last_event_text:
+		_last_event_text = msg
+		_event_label.text = msg
+
+
+func update_target_display(target_name: String, word: String, typed_count: int, dist: float, is_lpg: bool, phases_left: int, other_words: Array[String]) -> void:
+	if word.is_empty():
+		var idle_meta := "第一身推進中 — 留意前方轉角"
+		if idle_meta != _last_meta_text:
+			_last_meta_text = idle_meta
+			_target_meta_label.text = idle_meta
 		_danger_bar.value = 0.0
-		_word_rich.text = "[center][color=#6ea6cc]MOVING THROUGH ALLEY...[/color][/center]"
-		_queue_label.text = ""
+		var idle_bb := "[center][color=#6ea6cc]MOVING...[/color][/center]"
+		if idle_bb != _last_word_bbcode:
+			_last_word_bbcode = idle_bb
+			_word_rich.text = idle_bb
+		if _last_queue_text != "":
+			_last_queue_text = ""
+			_queue_label.text = ""
+		if _last_lpg_locked:
+			_last_lpg_locked = false
+			if _wrong_flash_ttl <= 0.0:
+				_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
 		_highlight_next_key("")
 		return
 
-	var dist := locked_zombie.get_distance_to_player()
-	var danger := clampf((12.0 - dist) / 10.2 * 100.0, 0.0, 100.0)
+	if is_lpg != _last_lpg_locked:
+		_last_lpg_locked = is_lpg
+		if _wrong_flash_ttl <= 0.0:
+			_typing_panel.add_theme_stylebox_override("panel", _typing_panel_lpg_style if is_lpg else _typing_panel_normal_style)
+
+	var danger := 0.0 if is_lpg else clampf((12.0 - dist) / 10.2 * 100.0, 0.0, 100.0)
 	_danger_bar.value = danger
-	_target_meta_label.text = "🎯 鎖定：%s  •  距離 %.1fm" % [locked_zombie.display_name, dist]
 
-	var w := locked_zombie.word
-	var idx := locked_zombie.typed_count
-	var done_part := w.substr(0, idx)
-	var next_part := w.substr(idx, 1) if idx < w.length() else ""
-	var rest_part := w.substr(idx + 1) if idx + 1 < w.length() else ""
+	var phase_tag := (" [階段%d]" % phases_left) if phases_left > 1 else ""
+	var meta := ("[石油氣罐] %s" % target_name) if is_lpg else ("鎖定：%s%s • %.1fm" % [target_name, phase_tag, dist])
+	if meta != _last_meta_text:
+		_last_meta_text = meta
+		_target_meta_label.text = meta
 
-	_word_rich.text = "[center][b][color=#36ff9a]%s[/color][color=#ffd93b][u]%s[/u][/color][color=#f5f8ff]%s[/color][/b][/center]" % [
+	var done_part := word.substr(0, typed_count)
+	var next_part := word.substr(typed_count, 1) if typed_count < word.length() else ""
+	var rest_part := word.substr(typed_count + 1) if typed_count + 1 < word.length() else ""
+	var bb := "[center][b][color=#36ff9a]%s[/color][color=#ffd93b][u]%s[/u][/color][color=#f5f8ff]%s[/color][/b][/center]" % [
 		done_part, next_part, rest_part
 	]
+	if bb != _last_word_bbcode:
+		_last_word_bbcode = bb
+		_word_rich.text = bb
+
 	_highlight_next_key(next_part)
 
-	if other_words.is_empty():
-		_queue_label.text = ""
-	else:
-		_queue_label.text = "其他目標（可直接打首字母切換鎖定）： " + "  •  ".join(other_words)
+	var q_txt := "" if other_words.is_empty() else ("其他目標：" + " • ".join(other_words))
+	if q_txt != _last_queue_text:
+		_last_queue_text = q_txt
+		_queue_label.text = q_txt
 
 
 func flash_wrong_key() -> void:
@@ -488,17 +600,25 @@ func show_banner(msg: String, duration: float = 1.6, col: Color = Color(1.0, 0.8
 	_banner_ttl = duration
 
 
-func show_end_screen(victory: bool, score: int, accuracy: float, wpm: float, max_combo: int, elapsed: float) -> void:
+func show_end_screen(victory: bool, score: int, accuracy: float, wpm: float, max_combo: int, elapsed: float, hostage_saved: bool) -> void:
 	_end_overlay.visible = true
+	var rank := "C"
 	if victory:
-		_end_title.text = "旺角窄巷 30 秒切片完成！"
+		if accuracy >= 92.0 and score >= 4200:
+			rank = "S"
+		elif accuracy >= 82.0 and score >= 3000:
+			rank = "A"
+		else:
+			rank = "B"
+		_end_title.text = "旺角窄巷完成！評級 ★ %s" % rank
 		_end_title.add_theme_color_override("font_color", Color(0.25, 1.0, 0.65))
 	else:
 		_end_title.text = "行動失敗 — 遭到喪屍撲倒"
 		_end_title.add_theme_color_override("font_color", Color(1.0, 0.24, 0.30))
 
-	_end_stats.text = "分數：%d   |   準確率：%.1f%%\n打字速度：%.0f WPM   |   最高連擊：x%d\n通關時間：%.1f 秒" % [
-		score, accuracy, wpm, max_combo, elapsed
+	var rescue_str := "成功獲救 (+500)" if hostage_saved else "未獲救"
+	_end_stats.text = "分數：%d  |  準確率：%.1f%%\n速度：%.0f WPM  |  最高連擊：x%d\n人質事件：%s\n通關時間：%.1f 秒" % [
+		score, accuracy, wpm, max_combo, rescue_str, elapsed
 	]
 
 
@@ -511,7 +631,7 @@ func _process(delta: float) -> void:
 	if _hurt_alpha > 0.005:
 		_hurt_alpha = lerpf(_hurt_alpha, 0.0, minf(1.0, delta * 4.5))
 		_hurt_overlay.color.a = _hurt_alpha
-	else:
+	elif _hurt_overlay.color.a > 0.0:
 		_hurt_overlay.color.a = 0.0
 
 	if _banner_ttl > 0.0:
@@ -522,4 +642,4 @@ func _process(delta: float) -> void:
 	if _wrong_flash_ttl > 0.0:
 		_wrong_flash_ttl -= delta
 		if _wrong_flash_ttl <= 0.0:
-			_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
+			_typing_panel.add_theme_stylebox_override("panel", _typing_panel_lpg_style if _last_lpg_locked else _typing_panel_normal_style)
