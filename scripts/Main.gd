@@ -1,13 +1,13 @@
 extends Node3D
 class_name Main
 
-## v4.0 Sprint A — Complete Mong Kok Neon Rainy Alley Arcade Experience:
-## - 4 distinct HK zombie archetypes (walker, bloody butcher w/ cleaver, triad sprinter, glowing red-eyed alpha boss)
+## v5.0 Chapter 1 — Full 8-Beat Mong Kok & Kowloon Wet Market Arcade Stage (~2.5 min):
+## - 6 distinct HK zombie archetypes (walker, bloody butcher, triad sprinter, riot armor, toxic crawler, red-eyed alpha boss)
+## - 4 cinematic entrance styles (ground, drop_roof, side_ambush, delayed mid-wave reinforcement)
+## - 2 relocatable interactive red LPG tanks (Beat 2 & Beat 7) + Hostage rescue (Beat 5)
 ## - Spinning 3D Butcher Cleaver mid-air interception ("CUT"/"CHOP"/"DUCK")
-## - HK-870 1-Tap Shotgun Blast (3 shells + 1 refill per beat)
-## - HK-AMS Cantonese Tactical Radio briefings at every beat
+## - HK-870 1-Tap Shotgun Blast (3 shells + 1 refill per beat) + Combo x15 Bullet-Time!
 ## - Dual Word Dictionary Mode (English Arcade vs Hong Kong Cantonese Jyutping with meanings!)
-## - Combo x15 Bullet-Time slow-motion advantage!
 
 enum State { TITLE, ADVANCING, COMBAT, ENDED }
 
@@ -21,6 +21,7 @@ var _state: State = State.TITLE
 var _beat_index: int = 0
 var _active_zombies: Array[Zombie3D] = []
 var _active_projectiles: Array[Projectile3D] = []
+var _pending_spawns: Array[Dictionary] = []
 var _locked_zombie: Zombie3D = null
 var _locked_proj: Projectile3D = null
 
@@ -65,69 +66,117 @@ const CLEAVER_WORDS_HK := [
 
 const BEATS := [
 	{
-		"name": "BEAT 1/5 旺角霓虹巷口",
+		"name": "BEAT 1/8 砵蘭街紅的士巷口",
 		"radio_speaker": "陳Sir • HK-AMS 總部",
-		"radio_line": "阿傑，砵蘭街後巷已經封鎖，前面紅的士仲閃緊死火燈，小心有喪屍衝出！",
-		"rail_ratio": 0.16,
-		"speed": 3.5,
+		"radio_line": "阿傑，砵蘭街已經封鎖！前面紅的士仲閃緊死火燈，小心車後面有古惑仔狂屍衝出嚟！",
+		"rail_ratio": 0.06,
+		"speed": 3.6,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(0.85, 0.0, -14.2), "en": ["NEON"], "hk": ["MONGKOK"], "hk_h": ["旺角"], "name": "旺角喪屍", "speed": 1.08, "height": 1.82, "variant": "walker"},
-			{"pos": Vector3(-0.75, 0.0, -17.4), "en": ["TAXI"], "hk": ["DIKSI"], "hk_h": ["的士"], "name": "古惑仔狂屍", "speed": 1.15, "height": 1.84, "variant": "triad"},
+			{"pos": Vector3(0.85, 0.0, -11.8), "en": ["NEON"], "hk": ["MONGKOK"], "hk_h": ["旺角"], "name": "旺角喪屍", "speed": 1.08, "height": 1.82, "variant": "walker", "entrance": "ground"},
+			{"pos": Vector3(-0.65, 0.0, -14.2), "en": ["TAXI"], "hk": ["DIKSI"], "hk_h": ["的士"], "name": "古惑仔狂屍", "speed": 1.16, "height": 1.84, "variant": "triad", "entrance": "side_ambush", "side_offset": Vector3(-2.3, 0.0, 0.0)},
 		],
 	},
 	{
-		"name": "BEAT 2/5 街市豬肉佬伏擊",
+		"name": "BEAT 2/8 燒味檔口石油氣伏擊",
 		"radio_speaker": "阿玲 • 情報支援",
-		"radio_line": "垃圾房有血染豬肉佬屍變，留意佢會掟菜刀！旁邊紅石油氣罐打 BOOM 可以一嘢炸晒！",
-		"rail_ratio": 0.36,
-		"speed": 3.6,
+		"radio_line": "燒味檔有血染豬肉佬同天台獵手伏擊！旁邊紅石油氣罐打 BOOM 可以一嘢炸晒佢哋！",
+		"rail_ratio": 0.16,
+		"speed": 3.7,
 		"lpg": true,
+		"lpg_pos": Vector3(1.55, 0.0, -14.2),
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(-0.55, 0.0, -21.2), "en": ["BUTCHER"], "hk": ["SIUYUK"], "hk_h": ["燒肉佬"], "name": "血染豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher"},
-			{"pos": Vector3(0.95, 0.0, -23.0), "en": ["CLAW"], "hk": ["DIMSUM"], "hk_h": ["點心"], "name": "冷巷喪屍", "speed": 1.24, "height": 1.80, "variant": "walker"},
+			{"pos": Vector3(-0.55, 0.0, -18.8), "en": ["CLEAVE"], "hk": ["SIUYUK"], "hk_h": ["燒肉佬"], "name": "血染豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher", "entrance": "ground"},
+			{"pos": Vector3(0.95, 0.0, -20.6), "en": ["GRIP"], "hk": ["DIMSUM"], "hk_h": ["點心"], "name": "冷巷喪屍", "speed": 1.22, "height": 1.80, "variant": "walker", "entrance": "side_ambush", "side_offset": Vector3(2.2, 0.0, 0.0)},
+			{"pos": Vector3(0.10, 0.0, -17.4), "en": ["LEAP"], "hk": ["TIU"], "hk_h": ["飛撲"], "name": "天台獵手", "speed": 1.55, "height": 1.52, "variant": "crawler", "entrance": "drop_roof", "delay": 2.0},
 		],
 	},
 	{
-		"name": "BEAT 3/5 90° 桑拿夜市轉角",
+		"name": "BEAT 3/8 金龍冰室爆門突襲",
 		"radio_speaker": "陳Sir • HK-AMS 總部",
-		"radio_line": "轉右入桑拿夜市暗巷！前面招牌閃得好勁，古惑仔同豬肉佬一齊衝埋嚟，準備格擋飛刀！",
-		"rail_ratio": 0.68,
+		"radio_line": "左邊金龍冰室鐵閘被撞爆！有高速爬行屍同天台空降喪屍，唔好俾佢哋埋身！",
+		"rail_ratio": 0.24,
+		"speed": 3.8,
+		"lpg": false,
+		"hostage": false,
+		"spawns": [
+			{"pos": Vector3(-0.75, 0.0, -22.2), "en": ["FANG"], "hk": ["BINGSAT"], "hk_h": ["冰室"], "name": "冰室爬行屍", "speed": 1.52, "height": 1.52, "variant": "crawler", "entrance": "side_ambush", "side_offset": Vector3(-2.4, 0.0, 0.0)},
+			{"pos": Vector3(0.95, 0.0, -23.8), "en": ["CAFE"], "hk": ["NAICHA"], "hk_h": ["奶茶"], "name": "旺角古惑仔", "speed": 1.32, "height": 1.84, "variant": "triad", "entrance": "ground"},
+			{"pos": Vector3(0.0, 0.0, -24.6), "en": ["ROOF"], "hk": ["TINTOI"], "hk_h": ["天台"], "name": "空降喪屍", "speed": 1.18, "height": 1.82, "variant": "walker", "entrance": "drop_roof", "delay": 1.8},
+		],
+	},
+	{
+		"name": "BEAT 4/8 90° 桑拿夜市飛刀伏擊",
+		"radio_speaker": "陳Sir • HK-AMS 總部",
+		"radio_line": "轉右入桑拿夜市暗巷！棚架上面有爬行屍跳落嚟，豬肉佬仲會掟菜刀，隨時準備格擋！",
+		"rail_ratio": 0.43,
+		"speed": 4.1,
+		"lpg": false,
+		"hostage": false,
+		"spawns": [
+			{"pos": Vector3(15.6, 0.0, -25.2), "en": ["CHOPPER"], "hk": ["CHA"], "hk_h": ["茶記"], "name": "夜巷豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher", "entrance": "ground"},
+			{"pos": Vector3(13.0, 0.0, -23.0), "en": ["TOXIC"], "hk": ["PANG"], "hk_h": ["棚架"], "name": "棚架毒獵手", "speed": 1.54, "height": 1.52, "variant": "crawler", "entrance": "drop_roof"},
+			{"pos": Vector3(17.5, 0.0, -23.4), "en": ["ALLEY"], "hk": ["YUMCHA"], "hk_h": ["飲茶"], "name": "夜市古惑仔", "speed": 1.40, "height": 1.84, "variant": "triad", "entrance": "side_ambush", "side_offset": Vector3(0.0, 0.0, 2.5), "delay": 1.9},
+		],
+	},
+	{
+		"name": "BEAT 5/8 垃圾房人質生死 10 秒",
+		"radio_speaker": "阿玲 • 情報支援",
+		"radio_line": "聽到市民叫救命！佢匿咗喺垃圾房後面，得返 10 秒，快啲清晒三隻喪屍救人回血！",
+		"rail_ratio": 0.51,
+		"speed": 3.9,
+		"lpg": false,
+		"hostage": true,
+		"spawns": [
+			{"pos": Vector3(19.2, 0.0, -25.0), "en": ["RESCUE"], "hk": ["GAUMENG"], "hk_h": ["救命"], "name": "追擊古惑仔", "speed": 1.28, "height": 1.84, "variant": "triad", "entrance": "ground"},
+			{"pos": Vector3(20.8, 0.0, -23.1), "en": ["STALK"], "hk": ["JAU"], "hk_h": ["快走"], "name": "暗巷爬行屍", "speed": 1.48, "height": 1.52, "variant": "crawler", "entrance": "side_ambush", "side_offset": Vector3(0.0, 0.0, 2.3)},
+			{"pos": Vector3(22.0, 0.0, -24.2), "en": ["HERO"], "hk": ["HOUYAU"], "hk_h": ["好有型"], "name": "垃圾房腐屍", "speed": 1.18, "height": 1.82, "variant": "walker", "entrance": "ground", "delay": 1.6},
+		],
+	},
+	{
+		"name": "BEAT 6/8 大排檔防暴裝甲突破",
+		"radio_speaker": "陳Sir • HK-AMS 總部",
+		"radio_line": "轉入大排檔街口！前面係著住防暴甲嘅重裝屍，要連打兩段字先破到甲，小心側巷偷襲！",
+		"rail_ratio": 0.74,
 		"speed": 4.0,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(12.2, 0.0, -23.0), "en": ["ALLEY"], "hk": ["YUMCHA"], "hk_h": ["飲茶"], "name": "旺角古惑仔", "speed": 1.44, "height": 1.80, "variant": "triad"},
-			{"pos": Vector3(15.6, 0.0, -25.1), "en": ["CLEAVER"], "hk": ["CHA"], "hk_h": ["茶記"], "name": "夜巷豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher"},
+			{"pos": Vector3(26.0, 0.0, -36.5), "en": ["SHIELD", "BREACH"], "hk": ["TEUN", "POFONG"], "hk_h": ["盾牌", "破防"], "name": "防暴重裝屍", "speed": 0.92, "height": 1.96, "variant": "riot", "entrance": "ground"},
+			{"pos": Vector3(24.4, 0.0, -38.8), "en": ["HACK"], "hk": ["DAAP"], "hk_h": ["大押"], "name": "大排檔豬肉佬", "speed": 1.14, "height": 1.92, "variant": "butcher", "entrance": "side_ambush", "side_offset": Vector3(-2.3, 0.0, 0.0)},
+			{"pos": Vector3(27.5, 0.0, -35.0), "en": ["DROP"], "hk": ["LOK"], "hk_h": ["急降"], "name": "天台獵手", "speed": 1.56, "height": 1.52, "variant": "crawler", "entrance": "drop_roof", "delay": 2.2},
 		],
 	},
 	{
-		"name": "BEAT 4/5 人質危機事件",
+		"name": "BEAT 7/8 九龍街市暴雨四面夾擊",
 		"radio_speaker": "阿玲 • 情報支援",
-		"radio_line": "聽到市民叫救命！佢匿咗喺垃圾桶後面，得返 10 秒，快啲清晒兩隻古惑仔喪屍救人！",
-		"rail_ratio": 0.80,
-		"speed": 3.8,
-		"lpg": false,
-		"hostage": true,
+		"radio_line": "九龍街市暴雨四面夾擊！重裝屍同豬肉佬一齊湧出，快啲打 BOOM 引爆左邊紅石油氣罐！",
+		"rail_ratio": 0.85,
+		"speed": 3.9,
+		"lpg": true,
+		"lpg_pos": Vector3(24.3, 0.0, -40.5),
+		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(16.8, 0.0, -24.8), "en": ["RESCUE"], "hk": ["GAUMENG"], "hk_h": ["救命"], "name": "追擊古惑仔", "speed": 1.28, "height": 1.84, "variant": "triad"},
-			{"pos": Vector3(19.2, 0.0, -23.2), "en": ["SAVIOR"], "hk": ["HOUYAU"], "hk_h": ["好有型"], "name": "暗巷腐屍", "speed": 1.18, "height": 1.82, "variant": "walker"},
+			{"pos": Vector3(27.2, 0.0, -44.8), "en": ["ARMOR", "CRUSH"], "hk": ["GAJAP", "BING"], "hk_h": ["鐵甲", "爆破"], "name": "防暴重裝屍", "speed": 0.92, "height": 1.96, "variant": "riot", "entrance": "ground"},
+			{"pos": Vector3(24.8, 0.0, -43.0), "en": ["VENOM"], "hk": ["DUK"], "hk_h": ["毒爪"], "name": "街市爬行屍", "speed": 1.55, "height": 1.52, "variant": "crawler", "entrance": "drop_roof"},
+			{"pos": Vector3(26.2, 0.0, -47.2), "en": ["KNIFE"], "hk": ["YUK"], "hk_h": ["斬肉"], "name": "街市豬肉佬", "speed": 1.14, "height": 1.92, "variant": "butcher", "entrance": "side_ambush", "side_offset": Vector3(2.4, 0.0, 0.0)},
+			{"pos": Vector3(25.2, 0.0, -44.2), "en": ["STORM"], "hk": ["FUNG"], "hk_h": ["狂風"], "name": "暴雨古惑仔", "speed": 1.38, "height": 1.84, "variant": "triad", "entrance": "drop_roof", "delay": 2.0},
 		],
 	},
 	{
-		"name": "BEAT 5/5 封鎖疫區屍王決戰",
+		"name": "BEAT 8/8 疫區終極決戰・紅眼九龍屍王",
 		"radio_speaker": "陳Sir • HK-AMS 總部",
-		"radio_line": "死巷盡頭！係『紅眼九龍屍王』！佢有 3 層弱點兼會掟大斬刀，危機時即撳散彈頂住！",
+		"radio_line": "封鎖線盡頭！係『紅眼九龍屍王』帶住重裝護衛！3 層弱點兼會掟大斬刀，危機即撳散彈！",
 		"rail_ratio": 0.96,
-		"speed": 3.6,
+		"speed": 3.7,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(23.4, 0.0, -22.7), "en": ["BLOOD"], "hk": ["SHINGZAI"], "hk_h": ["城寨"], "name": "疫區喪屍", "speed": 1.18, "height": 1.82, "variant": "walker"},
-			{"pos": Vector3(24.2, 0.0, -25.4), "en": ["RAIN"], "hk": ["DAAP"], "hk_h": ["大押"], "name": "血染豬肉佬", "speed": 1.14, "height": 1.90, "variant": "butcher"},
-			{"pos": Vector3(25.6, 0.0, -24.1), "en": ["KOWLOON", "DEADTYPE", "NIGHTMARE"], "hk": ["GAULUNG", "SIWONG", "HONGKONG"], "hk_h": ["九龍", "屍王", "香港"], "name": "紅眼九龍屍王", "speed": 0.88, "height": 2.18, "variant": "alpha"},
+			{"pos": Vector3(24.3, 0.0, -51.8), "en": ["GUARD", "FALL"], "hk": ["SAU", "DOU"], "hk_h": ["守衛", "倒地"], "name": "屍王防暴衛", "speed": 0.94, "height": 1.96, "variant": "riot", "entrance": "side_ambush", "side_offset": Vector3(-2.2, 0.0, 0.0)},
+			{"pos": Vector3(27.6, 0.0, -51.2), "en": ["HUNTER"], "hk": ["CHINGZAI"], "hk_h": ["城寨"], "name": "疫區獵手", "speed": 1.55, "height": 1.52, "variant": "crawler", "entrance": "drop_roof", "delay": 2.6},
+			{"pos": Vector3(26.0, 0.0, -54.0), "en": ["KOWLOON", "DEADTYPE", "NIGHTMARE"], "hk": ["GAULUNG", "SIWONG", "HONGKONG"], "hk_h": ["九龍", "屍王", "香港"], "name": "紅眼九龍屍王", "speed": 0.88, "height": 2.20, "variant": "alpha", "entrance": "ground"},
 		],
 	},
 ]
@@ -177,6 +226,7 @@ func _clear_dynamic() -> void:
 			node.queue_free()
 	_active_zombies.clear()
 	_active_projectiles.clear()
+	_pending_spawns.clear()
 	_locked_zombie = null
 	_locked_proj = null
 	_lpg_available = false
@@ -223,10 +273,15 @@ func _begin_beat(idx: int) -> void:
 
 	var beat: Dictionary = BEATS[idx]
 	_state = State.ADVANCING
+	_pending_spawns.clear()
 	_lpg_available = false
 	_lpg_locked = false
 	_lpg_typed = 0
 	_hostage_active = false
+	if bool(beat["lpg"]) and beat.has("lpg_pos"):
+		var lpg_pos: Vector3 = beat["lpg_pos"]
+		if alley.has_method("relocate_lpg"):
+			alley.relocate_lpg(lpg_pos)
 	alley.show_hostage(beat["hostage"])
 	hud.set_event_hint("")
 	rig.clear_focus_target()
@@ -236,11 +291,43 @@ func _begin_beat(idx: int) -> void:
 	hud.show_radio(beat["radio_speaker"], beat["radio_line"], 4.6)
 
 
+func _spawn_single_zombie(spec: Dictionary) -> Zombie3D:
+	var z := Zombie3D.new()
+	var w_list: Array = spec["hk"] if _use_cantonese_dict else spec["en"]
+	var h_list: Array = spec["hk_h"] if _use_cantonese_dict else []
+	var z_name: String = spec["name"]
+	var z_speed: float = float(spec["speed"])
+	var z_height: float = float(spec["height"])
+	var z_variant: String = spec["variant"]
+	z.setup(w_list, z_name, z_speed, z_height, z_variant, h_list)
+	dynamic_root.add_child(z)
+	var z_pos: Vector3 = spec["pos"]
+	z.global_position = z_pos
+	var entrance: String = String(spec.get("entrance", "ground"))
+	var side_offset: Vector3 = spec.get("side_offset", Vector3.ZERO)
+	if z.has_method("configure_entrance"):
+		z.configure_entrance(entrance, side_offset)
+	z.set_player_position(rig.get_player_world_position())
+	z.reached_player.connect(_on_zombie_attack)
+	z.phase_broken.connect(_on_boss_phase_broken)
+	z.threw_cleaver.connect(_on_zombie_threw_cleaver)
+	if z.has_signal("cleaver_windup_started"):
+		z.connect("cleaver_windup_started", _on_zombie_cleaver_windup)
+	if z.has_signal("alpha_stomped"):
+		z.connect("alpha_stomped", _on_alpha_stomped)
+	if z.has_signal("landed_heavy"):
+		z.connect("landed_heavy", _on_zombie_landed_heavy)
+	z.died.connect(_on_zombie_died)
+	_active_zombies.append(z)
+	return z
+
+
 func _spawn_beat_zombies(idx: int) -> void:
 	var beat: Dictionary = BEATS[idx]
-	_lpg_available = beat["lpg"] and not alley.lpg_exploded
+	_lpg_available = bool(beat["lpg"]) and not alley.lpg_exploded
 	_lpg_locked = false
 	_lpg_typed = 0
+	_pending_spawns.clear()
 
 	if beat["hostage"]:
 		_hostage_active = true
@@ -248,27 +335,25 @@ func _spawn_beat_zombies(idx: int) -> void:
 		alley.show_hostage(true)
 
 	var spawns: Array = beat["spawns"]
-	for spec in spawns:
-		var z := Zombie3D.new()
-		var w_list: Array = spec["hk"] if _use_cantonese_dict else spec["en"]
-		var h_list: Array = spec["hk_h"] if _use_cantonese_dict else []
-		z.setup(w_list, spec["name"], spec["speed"], spec["height"], spec["variant"], h_list)
-		dynamic_root.add_child(z)
-		z.global_position = spec["pos"]
-		z.set_player_position(rig.get_player_world_position())
-		z.reached_player.connect(_on_zombie_attack)
-		z.phase_broken.connect(_on_boss_phase_broken)
-		z.threw_cleaver.connect(_on_zombie_threw_cleaver)
-		if z.has_signal("cleaver_windup_started"):
-			z.connect("cleaver_windup_started", _on_zombie_cleaver_windup)
-		if z.has_signal("alpha_stomped"):
-			z.connect("alpha_stomped", _on_alpha_stomped)
-		z.died.connect(_on_zombie_died)
-		_active_zombies.append(z)
+	for item in spawns:
+		var spec: Dictionary = item
+		var delay: float = float(spec.get("delay", 0.0))
+		if delay > 0.0:
+			_pending_spawns.append({"timer": delay, "spec": spec})
+		else:
+			_spawn_single_zombie(spec)
 
 	audio.play_sfx("groan", -3.0, 0.15)
 	_select_priority_target()
 	_state = State.COMBAT
+
+
+func _on_zombie_landed_heavy(_z: Zombie3D) -> void:
+	if _state != State.COMBAT:
+		return
+	rig.add_shake(0.22)
+	audio.play_sfx("hit", -1.5, 0.06)
+	hud.show_banner("⚠ 喪屍從天台空降！", 1.1, Color(1.0, 0.56, 0.18))
 
 
 func _on_zombie_cleaver_windup(z: Zombie3D) -> void:
@@ -561,13 +646,16 @@ func _register_miss() -> void:
 	hud.flash_wrong_key()
 
 
-func _on_boss_phase_broken(_z: Zombie3D, remaining: int) -> void:
+func _on_boss_phase_broken(z: Zombie3D, remaining: int) -> void:
 	_score += 250
 	audio.play_sfx("kill", -1.0, 0.08)
 	rig.add_shake(0.40)
 	Engine.time_scale = 0.45
 	_slowmo_timer = 0.32
-	hud.show_banner("屍王弱點破防！仲剩 %d 階段 +250" % remaining, 1.3, Color(1.0, 0.42, 0.25))
+	if is_instance_valid(z) and z.variant == "riot":
+		hud.show_banner("防暴裝甲擊破！再打爆頭 +250", 1.3, Color(0.32, 0.90, 1.0))
+	else:
+		hud.show_banner("屍王弱點破防！仲剩 %d 階段 +250" % remaining, 1.3, Color(1.0, 0.42, 0.25))
 
 
 func _on_zombie_attack(z: Zombie3D) -> void:
@@ -594,6 +682,18 @@ func _on_zombie_died(z: Zombie3D) -> void:
 			break
 
 	if not any_alive and _state == State.COMBAT:
+		if not _pending_spawns.is_empty():
+			var earliest_idx: int = 0
+			var earliest_time: float = float(_pending_spawns[0]["timer"])
+			for i in range(1, _pending_spawns.size()):
+				var t_val: float = float(_pending_spawns[i]["timer"])
+				if t_val < earliest_time:
+					earliest_time = t_val
+					earliest_idx = i
+			if earliest_time > 0.15:
+				_pending_spawns[earliest_idx]["timer"] = 0.15
+			return
+
 		_active_zombies.clear()
 		# Clear any lingering projectiles safely on beat clear
 		for p in _active_projectiles:
@@ -658,6 +758,25 @@ func _process(delta: float) -> void:
 		z_speed_mul = 0.42
 		if _bullet_time_ttl <= 0.0:
 			hud.set_bullet_time_visual(false)
+
+	# Delayed mid-wave ambush spawn queue
+	if _state == State.COMBAT and not _pending_spawns.is_empty():
+		var spawned_any: bool = false
+		var remaining_pending: Array[Dictionary] = []
+		for entry in _pending_spawns:
+			var t_left: float = float(entry["timer"]) - delta
+			if t_left <= 0.0:
+				var spec: Dictionary = entry["spec"]
+				_spawn_single_zombie(spec)
+				spawned_any = true
+			else:
+				entry["timer"] = t_left
+				remaining_pending.append(entry)
+		_pending_spawns = remaining_pending
+		if spawned_any:
+			audio.play_sfx("groan", -2.5, 0.12)
+			hud.show_banner("⚠ 增援伏兵殺到！", 1.2, Color(1.0, 0.45, 0.22))
+			_select_priority_target()
 
 	var player_pos := rig.get_player_world_position()
 	for z in _active_zombies:

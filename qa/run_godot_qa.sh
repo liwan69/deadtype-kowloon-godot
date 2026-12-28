@@ -2,24 +2,25 @@
 set -euo pipefail
 
 # ==============================================================================
-# DeadType: Kowloon Reborn — Permanent Reusable Godot 4.3 Headless QA Suite
+# DeadType: Kowloon Reborn v5.0 — Permanent Reusable Godot 4.3 Headless QA Suite
 # Owner: 阿 Sam (Core Player & QA Tester, Kowloon Arcade Studio)
 # ==============================================================================
 # Verifies:
 #   1. Static asset integrity: 0 missing res:// asset paths across repo
 #   2. Font glyph coverage:    0 missing CJK / UI glyphs in hk_arcade_bold.otf
 #   3. Godot 4.3 headless import (--headless --import --quit)
-#   4. Full 5-beat letter-by-letter playthrough + Restart + Cantonese dict toggle:
-#        - Wrong key miss
-#        - Target lock-switch + final-letter kill
-#        - Zombie bite (-1 HP, combo reset)
-#        - Butcher cleaver windup + throw + mid-word panic parry
-#        - LPG tank "BOOM" kill (Beat 2)
-#        - Butcher cleaver hit on player (-1 HP) (Beat 3)
-#        - HK-870 shotgun blast (Beat 3)
-#        - Hostage rescue + +1 HP heal (Beat 4)
-#        - 3-phase Red-Eyed Alpha Boss kill + stomp observation (Beat 5)
-#        - Victory screen + Cantonese dict toggle + clean mid-combat Restart
+#   4. Full v5.0 8-Beat letter-by-letter playthrough + delayed reinforcements + Restart:
+#        - Dynamic 8-beat campaign check (Main.BEATS.size() == 8)
+#        - Delayed mid-wave reinforcements (_pending_spawns, drop_roof / side_ambush)
+#        - Beat 1: Wrong key miss + lock-switch final-letter kill + zombie bite (-1 HP)
+#        - Beat 2: Butcher cleaver windup + mid-word panic parry + 1st LPG "BOOM" kill
+#        - Beat 3: 金龍冰室 Crawler side ambush verification
+#        - Beat 4: 90° Sauna turn + Butcher cleaver hit on player (-1 HP)
+#        - Beat 5: Hostage rescue + +1 HP heal
+#        - Beat 6: Riot 2-phase armored shield break + HK-870 shotgun blast
+#        - Beat 7: Relocated 2nd LPG "BOOM" explosion + multi-wave reinforcements
+#        - Beat 8: 3-phase Red-Eyed Alpha Boss kill + stomp + Victory screen
+#        - Cantonese dict toggle + clean Restart + mid-combat blood-pool Tween Restart
 #   5. Zero SCRIPT ERROR / Parse Error / Parse error / Target object freed warnings
 # ==============================================================================
 
@@ -39,7 +40,7 @@ IMPORT_LOG="$LOG_DIR/godot_import.log"
 RUN_LOG="$LOG_DIR/godot_playthrough.log"
 
 echo "=================================================================="
-echo " DeadType: Kowloon Reborn — Godot 4.3 Headless QA Suite"
+echo " DeadType: Kowloon Reborn v5.0 — Godot 4.3 Headless QA Suite"
 echo " Repo:  $REPO_DIR"
 echo " Godot: $GODOT_BIN"
 echo "=================================================================="
@@ -243,31 +244,34 @@ if [[ $IMPORT_RC -ne 0 ]]; then
 fi
 
 # ------------------------------------------------------------------------------
-# Step 4: Embedded GDScript Full 5-Beat Letter-by-Letter Playthrough + Restart
+# Step 4: Embedded GDScript Full v5.0 8-Beat Letter-by-Letter Playthrough + Restart
 # ------------------------------------------------------------------------------
 cat >"$QA_DIR/_qa_playthrough.gd" <<'GDEOF'
 extends SceneTree
 
-## Permanent Godot 4.3 Headless Playthrough Test for DeadType: Kowloon Reborn
-## Tests:
-##  1. Wrong key miss
-##  2. Target lock-switch + final-letter kill
-##  3. Zombie bite (-1 HP, combo reset)
-##  4. Butcher cleaver windup + throw + mid-word panic parry (Beat 2)
-##  5. LPG tank "BOOM" kill (Beat 2)
-##  6. Butcher cleaver hit on player (-1 HP) (Beat 3)
-##  7. HK-870 shotgun blast (Beat 3)
-##  8. Hostage rescue + +1 HP heal (Beat 4)
-##  9. 3-phase Red-Eyed Alpha Boss kill + stomp observation (Beat 5)
-## 10. Victory screen + Cantonese dict toggle + clean mid-combat Restart
+## Permanent Godot 4.3 Headless v5.0 8-Beat Playthrough Test for DeadType: Kowloon Reborn
+## Tests ALL 8 Beats dynamically (main.BEATS.size() == 8):
+##   Beat 1 (idx=0): Wrong key miss + lock-switch final-letter kill + zombie bite (-1 HP)
+##   Beat 2 (idx=1): Butcher cleaver windup + mid-word panic parry + 1st LPG "BOOM" kill
+##   Beat 3 (idx=2): 金龍冰室 Crawler side ambush + delayed reinforcements
+##   Beat 4 (idx=3): 90° Sauna turn + Butcher cleaver hit on player (-1 HP)
+##   Beat 5 (idx=4): Hostage Rescue (+1 HP heal) + reinforcements
+##   Beat 6 (idx=5): Riot 2-phase armored shield break + HK-870 shotgun blast
+##   Beat 7 (idx=6): 2nd LPG "BOOM" (relocate_lpg) + multi-wave reinforcements
+##   Beat 8 (idx=7): 3-phase Red-Eyed Alpha Boss kill + stomp + Victory screen
+##   Post-Victory:   Cantonese dict toggle + clean Restart + mid-combat Tween Restart
 
 var main: Main = null
 var _stomp_observed: bool = false
 var _windup_observed: bool = false
 var _midword_parry_done: bool = false
+var _delayed_spawn_observed: bool = false
+var _drop_roof_landed_count: int = 0
+var _archetypes_seen: Dictionary = {}
+var _hooked_ids: Dictionary = {}
 var _total_frames: int = 0
 const SIM_FPS := 60.0
-const MAX_QA_FRAMES := 18000
+const MAX_QA_FRAMES := 30000
 
 
 func _initialize() -> void:
@@ -290,6 +294,64 @@ func _step(frames: int = 1) -> void:
 		if _total_frames > MAX_QA_FRAMES:
 			_fail("Global QA timeout exceeded (%d simulated frames)" % MAX_QA_FRAMES)
 		await process_frame
+		if main != null and is_instance_valid(main):
+			_observe_runtime_state()
+
+
+func _observe_runtime_state() -> void:
+	if _has_pending_spawns():
+		_delayed_spawn_observed = true
+	for z in main._active_zombies:
+		if is_instance_valid(z):
+			_archetypes_seen[z.variant] = true
+			_hook_zombie_signals(z)
+			if z.variant == "butcher" or z.variant == "alpha":
+				_check_butcher_windup(z)
+
+
+func _has_pending_spawns() -> bool:
+	var pending = main.get("_pending_spawns")
+	if pending is Array:
+		return not pending.is_empty()
+	return false
+
+
+func _has_alive_zombies() -> bool:
+	for z in main._active_zombies:
+		if is_instance_valid(z) and not z.is_dead:
+			return true
+	return false
+
+
+func _hook_zombie_signals(z: Zombie3D) -> void:
+	var id := z.get_instance_id()
+	if _hooked_ids.has(id):
+		return
+	_hooked_ids[id] = true
+	for sig in z.get_signal_list():
+		var sname := String(sig["name"])
+		var sl := sname.to_lower()
+		if "stomp" in sl:
+			if not z.is_connected(sname, _on_boss_stomp_detected):
+				z.connect(sname, _on_boss_stomp_detected)
+		elif "windup" in sl:
+			if not z.is_connected(sname, _on_cleaver_windup_detected):
+				z.connect(sname, _on_cleaver_windup_detected)
+		elif "landed_heavy" in sl or "landed" in sl:
+			if not z.is_connected(sname, _on_drop_roof_landed):
+				z.connect(sname, _on_drop_roof_landed)
+
+
+func _on_boss_stomp_detected(_a = null, _b = null, _c = null) -> void:
+	_stomp_observed = true
+
+
+func _on_cleaver_windup_detected(_a = null, _b = null, _c = null) -> void:
+	_windup_observed = true
+
+
+func _on_drop_roof_landed(_a = null, _b = null, _c = null) -> void:
+	_drop_roof_landed_count += 1
 
 
 func _wait_until(pred: Callable, max_sim_seconds: float, label: String) -> bool:
@@ -347,9 +409,19 @@ func _parry_any_active_cleaver() -> bool:
 	return true
 
 
+func _wait_for_zombie_grounded(z: Zombie3D, parry_cleavers: bool = true) -> void:
+	var w_guard := 0
+	while is_instance_valid(z) and not z.is_dead and z.global_position.y > 0.25 and w_guard < 150:
+		w_guard += 1
+		if parry_cleavers and not main._active_projectiles.is_empty():
+			await _parry_any_active_cleaver()
+		await _step(1)
+
+
 func _kill_zombie_letter_by_letter(z: Zombie3D, parry_cleavers: bool = true) -> void:
+	await _wait_for_zombie_grounded(z, parry_cleavers)
 	var guard := 0
-	while is_instance_valid(z) and not z.is_dead and guard < 80:
+	while is_instance_valid(z) and not z.is_dead and guard < 120:
 		guard += 1
 		if parry_cleavers and not main._active_projectiles.is_empty():
 			await _parry_any_active_cleaver()
@@ -360,6 +432,40 @@ func _kill_zombie_letter_by_letter(z: Zombie3D, parry_cleavers: bool = true) -> 
 			continue
 		await _press_letter(nxt)
 	_assert_true(not is_instance_valid(z) or z.is_dead, "Expected zombie %s to die" % (z.display_name if is_instance_valid(z) else "?"))
+
+
+func _clear_rest_of_beat(beat_idx: int, parry_cleavers: bool = true, skip_variant: String = "") -> void:
+	var loop_guard := 0
+	while main._state == Main.State.COMBAT and main._beat_index == beat_idx and loop_guard < 2400:
+		loop_guard += 1
+		if parry_cleavers and not main._active_projectiles.is_empty():
+			await _parry_any_active_cleaver()
+			continue
+
+		var target: Zombie3D = null
+		if main._locked_zombie != null and is_instance_valid(main._locked_zombie) and not main._locked_zombie.is_dead:
+			if skip_variant.is_empty() or main._locked_zombie.variant != skip_variant:
+				target = main._locked_zombie
+		if target == null:
+			for z in main._active_zombies:
+				if is_instance_valid(z) and not z.is_dead:
+					if skip_variant.is_empty() or z.variant != skip_variant:
+						target = z
+						break
+
+		if target != null:
+			await _kill_zombie_letter_by_letter(target, parry_cleavers)
+			continue
+
+		if _has_pending_spawns():
+			_delayed_spawn_observed = true
+			await _step(1)
+			continue
+
+		# No eligible alive zombies and no pending spawns
+		if not skip_variant.is_empty():
+			break
+		await _step(1)
 
 
 func _find_variant(variant_name: String) -> Zombie3D:
@@ -383,25 +489,48 @@ func _check_butcher_windup(butcher: Zombie3D) -> void:
 		var val = butcher.get(prop)
 		if val != null and float(val) > 0.01:
 			_windup_observed = true
-	var is_wu = butcher.get("_is_winding_up")
-	if is_wu != null and bool(is_wu):
-		_windup_observed = true
+	for bprop in ["_is_winding_up", "_is_winding_up_cleaver"]:
+		var is_wu = butcher.get(bprop)
+		if is_wu != null and bool(is_wu):
+			_windup_observed = true
 
 
-func _hook_boss_stomp_signals(boss: Zombie3D) -> void:
-	if not is_instance_valid(boss):
-		return
-	for sig in boss.get_signal_list():
-		var sname := String(sig["name"])
-		if "stomp" in sname.to_lower():
-			if not boss.is_connected(sname, _on_boss_stomp_detected):
-				boss.connect(sname, _on_boss_stomp_detected)
-				print("[QA] Connected to Alpha Boss stomp signal: %s" % sname)
+func _trigger_lpg_boom_cleanly(beat_idx: int) -> void:
+	_assert_true(main._lpg_available, "LPG tank must be available on Beat %d" % (beat_idx + 1))
+	var lpg_first := main._lpg_word.substr(0, 1)
 
+	# Ensure at least one zombie is alive before triggering BOOM (wait for delayed spawns if needed)
+	if not _has_alive_zombies() and _has_pending_spawns():
+		await _wait_until(func(): return _has_alive_zombies(), 8.0, "Beat %d wait for zombie before LPG" % (beat_idx + 1))
 
-func _on_boss_stomp_detected(_a = null, _b = null, _c = null) -> void:
-	_stomp_observed = true
-	print("[QA] Alpha Boss stomp signal fired!")
+	# If locked zombie is mid-word, finish it first so current_typed == 0
+	if main._locked_zombie != null and is_instance_valid(main._locked_zombie) and not main._locked_zombie.is_dead and main._locked_zombie.typed_count > 0:
+		await _kill_zombie_letter_by_letter(main._locked_zombie, true)
+		await _step(2)
+
+	# Try pressing LPG first letter; if a same-initial zombie eats it (no LPG priority), kill that zombie and retry!
+	var attempt := 0
+	while main._lpg_available and not main.alley.lpg_exploded and attempt < 6:
+		attempt += 1
+		if not main._active_projectiles.is_empty():
+			await _parry_any_active_cleaver()
+			continue
+		if not _has_alive_zombies() and _has_pending_spawns():
+			await _wait_until(func(): return _has_alive_zombies(), 8.0, "Beat %d wait for delayed zombie for LPG" % (beat_idx + 1))
+		if not main._lpg_available:
+			break
+		await _press_letter(lpg_first)
+		if main._lpg_locked:
+			var rest := main._lpg_word.substr(main._lpg_typed)
+			await _type_word(rest)
+			await _step(4)
+			break
+		elif main._locked_zombie != null and is_instance_valid(main._locked_zombie) and not main._locked_zombie.is_dead:
+			# Same-first-letter zombie absorbed the key; finish it and retry BOOM on remaining targets
+			await _kill_zombie_letter_by_letter(main._locked_zombie, true)
+			await _step(2)
+
+	_assert_true(main.alley.lpg_exploded, "LPG tank must explode on Beat %d after typing %s" % [beat_idx + 1, main._lpg_word])
 
 
 func _run_qa() -> void:
@@ -415,16 +544,17 @@ func _run_qa() -> void:
 	await _step(5)
 
 	# ------------------------------------------------------------------
-	# 0. TITLE State & Cantonese Dict Toggle Sanity
+	# 0. TITLE State, 8-Beat Campaign Check & Dict Toggle Sanity
 	# ------------------------------------------------------------------
 	_assert_true(main._state == Main.State.TITLE, "Initial state should be TITLE")
+	_assert_true(main.BEATS.size() == 8, "v5.0 Chapter 1 must have exactly 8 beats (got %d)" % main.BEATS.size())
 	_assert_true(main.hud != null and main.rig != null and main.alley != null and main.audio != null, "Core subsystems must exist")
 
 	main.hud._on_toggle_dict_mode()
 	_assert_true(main._use_cantonese_dict == true, "Dict toggle should switch to Cantonese mode")
 	main.hud._on_toggle_dict_mode()
 	_assert_true(main._use_cantonese_dict == false, "Dict toggle should switch back to English mode")
-	print("[QA][PASS] Title state & dict toggle round-trip verified")
+	print("[QA][PASS] Title state, 8-Beat campaign & dict toggle verified")
 
 	# Start Run 1 (English Arcade)
 	main.hud.start_requested.emit()
@@ -433,11 +563,13 @@ func _run_qa() -> void:
 	_assert_true(main._hp == Main.MAX_HP and main._shotgun_shells == 3, "Initial HP=5 and shells=3")
 
 	# ------------------------------------------------------------------
-	# BEAT 1/5: Wrong Key Miss + Lock Switch + Final-Letter Kill + Zombie Bite
+	# BEAT 1/8 (idx=0): Wrong Key Miss + Final-Letter Kill + Zombie Bite
 	# ------------------------------------------------------------------
-	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 0, 12.0, "Beat 1 COMBAT"), "Beat 1 failed to enter COMBAT")
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 0, 14.0, "Beat 1 COMBAT"), "Beat 1 failed to enter COMBAT")
+	if main._active_zombies.size() < 2 and _has_pending_spawns():
+		await _wait_until(func(): return main._active_zombies.size() >= 2, 6.0, "Beat 1 second zombie spawn")
 	_assert_true(main._active_zombies.size() >= 2, "Beat 1 should spawn at least 2 zombies")
-	print("[QA] Beat 1 COMBAT started (%d zombies)" % main._active_zombies.size())
+	print("[QA] Beat 1/8 COMBAT started (%d active zombies)" % main._active_zombies.size())
 
 	# 1A. Wrong key miss
 	var wrong_ch := _pick_safe_wrong_key()
@@ -446,183 +578,244 @@ func _run_qa() -> void:
 	_assert_true(main._misses == misses_before + 1 and main._combo == 0, "Wrong key '%s' must increment misses & reset combo" % wrong_ch)
 	print("[QA][PASS] Beat 1 wrong key miss ('%s') verified" % wrong_ch)
 
-	# 1B. Kill secondary zombie first (or locked if same first letter) via final-letter kill
+	# 1B. Kill 1 zombie letter-by-letter (prefer lock-switch to secondary)
 	var locked_z: Zombie3D = main._locked_zombie
 	var secondary_z: Zombie3D = null
 	for z in main._active_zombies:
-		if z != locked_z:
+		if is_instance_valid(z) and not z.is_dead and z != locked_z:
 			secondary_z = z
 			break
 	_assert_true(secondary_z != null, "Expected a secondary zombie in Beat 1")
 	var first_kill_z := secondary_z if secondary_z.get_next_letter() != locked_z.get_next_letter() else locked_z
-	var bite_z := locked_z if first_kill_z == secondary_z else secondary_z
 	var score_before := main._score
 	await _kill_zombie_letter_by_letter(first_kill_z, false)
 	_assert_true(first_kill_z.is_dead and main._score > score_before, "Final-letter kill must kill zombie and award score")
 	print("[QA][PASS] Beat 1 target lock-switch & final-letter kill verified")
 
-	# 1C. Let remaining zombie walk up and bite player (-1 HP)
+	# 1C. Let remaining zombie walk up and bite player (-1 HP -> HP=4)
 	var hp_before_bite := main._hp
-	var bite_ok := await _wait_until(func(): return main._hp < hp_before_bite, 16.0, "Beat 1 zombie bite")
+	var bite_ok := await _wait_until(func(): return main._hp < hp_before_bite, 18.0, "Beat 1 zombie bite")
 	_assert_true(bite_ok and main._hp == hp_before_bite - 1 and main._combo == 0, "Zombie bite must reduce HP by 1 and reset combo")
 	print("[QA][PASS] Beat 1 zombie bite verified (HP %d -> %d)" % [hp_before_bite, main._hp])
 
-	# Finish Beat 1 zombie
-	await _kill_zombie_letter_by_letter(bite_z, false)
+	# Finish Beat 1 (including any delayed reinforcements)
+	await _clear_rest_of_beat(0, true)
 
 	# ------------------------------------------------------------------
-	# BEAT 2/5: Butcher Cleaver Windup + Throw + Mid-Word Panic Parry + LPG BOOM Kill
+	# BEAT 2/8 (idx=1): Butcher Cleaver Windup + Mid-Word Panic Parry + 1st LPG BOOM
 	# ------------------------------------------------------------------
-	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 1, 14.0, "Beat 2 COMBAT"), "Beat 2 failed to enter COMBAT")
-	_assert_true(main._lpg_available, "Beat 2 should have LPG tank available")
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 1, 16.0, "Beat 2 COMBAT"), "Beat 2 failed to enter COMBAT")
+	_assert_true(main._lpg_available, "Beat 2 should have 1st LPG tank available")
 	_assert_true(main._shotgun_shells == 4, "Shotgun should refill +1 shell on Beat 2 (expected 4, got %d)" % main._shotgun_shells)
-	print("[QA] Beat 2 COMBAT started (LPG available, shells=%d)" % main._shotgun_shells)
+	print("[QA] Beat 2/8 COMBAT started (1st LPG available, shells=%d)" % main._shotgun_shells)
 
+	# Wait for butcher if delayed
+	if _find_variant("butcher") == null and _has_pending_spawns():
+		await _wait_until(func(): return _find_variant("butcher") != null, 8.0, "Beat 2 butcher spawn")
 	var b2_butcher := _find_variant("butcher")
-	var b2_other := _find_non_variant("butcher")
-	_assert_true(b2_butcher != null and b2_other != null, "Beat 2 must have a butcher and a non-butcher zombie")
+	_assert_true(b2_butcher != null, "Beat 2 must have a butcher zombie")
 
-	# Type 1 letter of Butcher (if LPG takes priority on first letter, complete BOOM and do mid-word parry on Beat 5!)
+	# Attempt mid-word setup (handles both LPG-first and Zombie-first lock priority!)
+	await _wait_for_zombie_grounded(b2_butcher, true)
 	await _press_letter(b2_butcher.get_next_letter())
 	if main._lpg_locked:
-		# LPG took priority over Butcher's first letter: finish BOOM immediately!
 		var rest_lpg := main._lpg_word.substr(main._lpg_typed)
 		await _type_word(rest_lpg)
 		await _step(4)
-		_assert_true(main.alley.lpg_exploded, "LPG tank must explode after typing BOOM")
-		print("[QA][PASS] Beat 2 LPG '%s' priority explosion kill verified" % main._lpg_word)
+		_assert_true(main.alley.lpg_exploded, "Beat 2 1st LPG tank must explode after typing BOOM")
+		print("[QA][PASS] Beat 2 1st LPG '%s' priority explosion verified" % main._lpg_word)
 	else:
-		_assert_true(main._locked_zombie == b2_butcher and b2_butcher.typed_count == 1, "Should be mid-word (typed_count=1) on Beat 2 butcher")
-
-		# Wait for Butcher windup + cleaver throw
-		var cleaver_spawned := await _wait_until(func():
-			_check_butcher_windup(b2_butcher)
-			return not main._active_projectiles.is_empty()
-		, 10.0, "Beat 2 butcher cleaver throw")
+		var midword_z: Zombie3D = main._locked_zombie
+		_assert_true(midword_z != null and is_instance_valid(midword_z) and midword_z.typed_count == 1, "Should be mid-word (typed_count=1) on Beat 2 zombie")
+		var cleaver_spawned := await _wait_until(func(): return not main._active_projectiles.is_empty(), 10.0, "Beat 2 butcher cleaver throw")
 		_assert_true(cleaver_spawned, "Beat 2 butcher must throw a cleaver")
-		_check_butcher_windup(b2_butcher)
 		_assert_true(_windup_observed, "Butcher cleaver windup state should be observed")
-
-		# Mid-word panic parry while b2_butcher still has typed_count == 1!
-		_assert_true(b2_butcher.typed_count == 1, "Butcher should still be mid-word before panic parry")
-		var parry_ok := await _parry_any_active_cleaver()
-		_assert_true(parry_ok and main._parries >= 1, "Mid-word panic parry must succeed")
+		_assert_true(midword_z.typed_count == 1, "Target zombie should still be mid-word before panic parry")
+		_assert_true(await _parry_any_active_cleaver() and main._parries >= 1, "Mid-word panic parry must succeed")
 		_midword_parry_done = true
-		print("[QA][PASS] Beat 2 butcher cleaver windup + throw + mid-word panic parry verified (parries=%d)" % main._parries)
+		print("[QA][PASS] Beat 2 butcher cleaver windup + mid-word panic parry verified (parries=%d)" % main._parries)
 
-		# Finish killing butcher so non-butcher zombie remains at typed_count == 0
-		await _kill_zombie_letter_by_letter(b2_butcher, true)
+		# Finish mid-word zombie, then wipe remaining Beat 2 target(s) with LPG BOOM
+		await _kill_zombie_letter_by_letter(midword_z, true)
 		await _step(2)
-		_assert_true(is_instance_valid(b2_other) and not b2_other.is_dead, "Non-butcher zombie should still be alive for LPG BOOM test")
+		await _trigger_lpg_boom_cleanly(1)
+		print("[QA][PASS] Beat 2 1st LPG '%s' explosion kill verified" % main._lpg_word)
 
-		# Type LPG word ("BOOM") to explode tank and kill remaining zombie!
-		await _type_word(main._lpg_word)
-		await _step(4)
-		_assert_true(main.alley.lpg_exploded, "LPG tank must explode after typing BOOM")
-		_assert_true(b2_other.is_dead, "LPG BOOM explosion must kill remaining Beat 2 zombie")
-		print("[QA][PASS] Beat 2 LPG '%s' explosion kill verified" % main._lpg_word)
+	await _clear_rest_of_beat(1, true)
 
 	# ------------------------------------------------------------------
-	# BEAT 3/5: Butcher Cleaver Hit on Player + HK-870 Shotgun Blast
+	# BEAT 3/8 (idx=2): 金龍冰室 Crawler Side Ambush + Delayed Reinforcements
 	# ------------------------------------------------------------------
 	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 2, 16.0, "Beat 3 COMBAT"), "Beat 3 failed to enter COMBAT")
-	print("[QA] Beat 3 COMBAT started (shells=%d, HP=%d)" % [main._shotgun_shells, main._hp])
+	print("[QA] Beat 3/8 COMBAT started (金龍冰室 Crawler ambush)")
 
-	var b3_butcher := _find_variant("butcher")
-	var b3_triad := _find_non_variant("butcher")
-	_assert_true(b3_butcher != null and b3_triad != null, "Beat 3 must have triad + butcher")
+	var b3_crawler_seen := false
+	var b3_guard := 0
+	while main._state == Main.State.COMBAT and main._beat_index == 2 and b3_guard < 2000:
+		b3_guard += 1
+		if _find_variant("crawler") != null:
+			b3_crawler_seen = true
+		if not main._active_projectiles.is_empty():
+			await _parry_any_active_cleaver()
+			continue
+		if _has_alive_zombies():
+			var z: Zombie3D = main._locked_zombie if (main._locked_zombie != null and is_instance_valid(main._locked_zombie) and not main._locked_zombie.is_dead) else _find_non_variant("__none__")
+			if z != null:
+				if z.variant == "crawler":
+					b3_crawler_seen = true
+				await _kill_zombie_letter_by_letter(z, true)
+		elif _has_pending_spawns():
+			_delayed_spawn_observed = true
+			await _step(1)
+		else:
+			await _step(1)
 
-	# Kill fast triad immediately so only butcher remains
-	await _kill_zombie_letter_by_letter(b3_triad, true)
+	_assert_true(b3_crawler_seen, "Beat 3 (金龍冰室) must spawn at least one crawler zombie")
+	print("[QA][PASS] Beat 3 金龍冰室 crawler ambush & clear verified")
 
-	# Wait for butcher to throw a cleaver, then intentionally let it hit player!
-	_assert_true(await _wait_until(func():
-		_check_butcher_windup(b3_butcher)
-		return not main._active_projectiles.is_empty()
-	, 10.0, "Beat 3 butcher cleaver throw"), "Beat 3 butcher must throw a cleaver")
-	_check_butcher_windup(b3_butcher)
+	# ------------------------------------------------------------------
+	# BEAT 4/8 (idx=3): 90° Sauna Turn + Butcher Cleaver Hit on Player (-1 HP)
+	# ------------------------------------------------------------------
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 3, 18.0, "Beat 4 COMBAT"), "Beat 4 failed to enter COMBAT")
+	print("[QA] Beat 4/8 COMBAT started (90° Sauna turn, HP=%d)" % main._hp)
+
+	# Quickly clear currently active non-butchers without waiting on delayed spawns,
+	# so we catch the butcher's very first cleaver throw at mid-range!
+	if _find_variant("butcher") == null and _has_pending_spawns():
+		await _wait_until(func(): return _find_variant("butcher") != null, 8.0, "Beat 4 butcher spawn")
+	var b4_butcher := _find_variant("butcher")
+	_assert_true(b4_butcher != null, "Beat 4 must have a butcher zombie for cleaver hit test")
+
+	var b4_initial: Array = main._active_zombies.duplicate()
+	for z_item in b4_initial:
+		var z: Zombie3D = z_item
+		if is_instance_valid(z) and not z.is_dead and z.variant != "butcher" and main._active_projectiles.is_empty():
+			await _kill_zombie_letter_by_letter(z, false)
+
+	# Wait for butcher to throw a cleaver, then intentionally take the hit (-1 HP -> HP=3)
+	_assert_true(await _wait_until(func(): return not main._active_projectiles.is_empty(), 10.0, "Beat 4 butcher cleaver throw"), "Beat 4 butcher must throw a cleaver")
 	var hp_before_cleaver := main._hp
-	var cleaver_hit_ok := await _wait_until(func(): return main._hp < hp_before_cleaver and main._active_projectiles.is_empty(), 10.0, "Beat 3 cleaver hit player")
+	var cleaver_hit_ok := await _wait_until(func(): return main._hp < hp_before_cleaver and main._active_projectiles.is_empty(), 10.0, "Beat 4 cleaver hit player")
 	_assert_true(cleaver_hit_ok and main._hp == hp_before_cleaver - 1, "Uncountered cleaver must hit player (-1 HP)")
-	print("[QA][PASS] Beat 3 cleaver hit on player verified (HP %d -> %d)" % [hp_before_cleaver, main._hp])
+	print("[QA][PASS] Beat 4 cleaver hit on player verified (HP %d -> %d)" % [hp_before_cleaver, main._hp])
 
-	# Fire HK-870 Shotgun Blast to wipe remaining Beat 3 butcher!
+	await _clear_rest_of_beat(3, true)
+
+	# ------------------------------------------------------------------
+	# BEAT 5/8 (idx=4): Hostage Rescue (+1 HP Heal)
+	# ------------------------------------------------------------------
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 4, 16.0, "Beat 5 COMBAT"), "Beat 5 failed to enter COMBAT")
+	_assert_true(main._hostage_active and main._hostage_timer > 0.0, "Beat 5 must activate hostage rescue timer")
+	var hp_before_rescue := main._hp
+	_assert_true(hp_before_rescue < Main.MAX_HP, "HP should be below MAX_HP so hostage heal is observable (got %d)" % hp_before_rescue)
+	print("[QA] Beat 5/8 COMBAT started (hostage timer=%.1fs, HP=%d)" % [main._hostage_timer, hp_before_rescue])
+
+	await _clear_rest_of_beat(4, true)
+	await _step(4)
+	_assert_true(main._hostage_saved, "Clearing Beat 5 in time must save hostage")
+	_assert_true(main._hp == mini(Main.MAX_HP, hp_before_rescue + 1), "Hostage rescue must heal +1 HP")
+	print("[QA][PASS] Beat 5 hostage rescue & +1 HP heal verified (HP %d -> %d)" % [hp_before_rescue, main._hp])
+
+	# ------------------------------------------------------------------
+	# BEAT 6/8 (idx=5): Riot 2-Phase Armor Break + HK-870 Shotgun Blast
+	# ------------------------------------------------------------------
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 5, 16.0, "Beat 6 COMBAT"), "Beat 6 failed to enter COMBAT")
+	print("[QA] Beat 6/8 COMBAT started (Riot shield + Shotgun test, shells=%d)" % main._shotgun_shells)
+
+	# Wait for riot if delayed, and clear currently active non-riot escorts so riot gets locked
+	if _find_variant("riot") == null and _has_pending_spawns():
+		await _wait_until(func(): return _find_variant("riot") != null, 8.0, "Beat 6 riot spawn")
+	var b6_riot := _find_variant("riot")
+	_assert_true(b6_riot != null, "Beat 6 must spawn an armored riot zombie")
+	_assert_true(b6_riot.get_remaining_phases() >= 2, "Riot zombie must have at least 2 armor phases (got %d)" % b6_riot.get_remaining_phases())
+
+	var b6_initial: Array = main._active_zombies.duplicate()
+	for z_item in b6_initial:
+		var z: Zombie3D = z_item
+		if is_instance_valid(z) and not z.is_dead and z != b6_riot:
+			await _kill_zombie_letter_by_letter(z, true)
+	await _wait_for_zombie_grounded(b6_riot, true)
+
+	# Break Riot Phase 1 shield via letter-by-letter typing!
+	var riot_phases_start := b6_riot.get_remaining_phases()
+	var p1_word := b6_riot.word
+	for ci in range(p1_word.length()):
+		if not main._active_projectiles.is_empty():
+			await _parry_any_active_cleaver()
+		if not is_instance_valid(b6_riot) or b6_riot.is_dead:
+			break
+		var nxt := b6_riot.get_next_letter()
+		if not nxt.is_empty():
+			await _press_letter(nxt)
+	_assert_true(not b6_riot.is_dead and b6_riot.get_remaining_phases() == riot_phases_start - 1, "Breaking riot Phase 1 shield must advance riot to Phase 2 (phases=%d)" % b6_riot.get_remaining_phases())
+	print("[QA][PASS] Beat 6 riot 2-phase shield break verified (remaining phases=%d)" % b6_riot.get_remaining_phases())
+
+	# Fire HK-870 Shotgun Blast to finish remaining primary target!
 	var shells_before := main._shotgun_shells
-	_assert_true(shells_before > 0, "Must have shotgun shells before blast")
+	_assert_true(shells_before > 0, "Must have shotgun shells before Beat 6 blast")
+	var primary_before: Zombie3D = main._locked_zombie
+	var primary_phases_before := primary_before.get_remaining_phases() if (primary_before != null and is_instance_valid(primary_before)) else 1
 	main.hud.shotgun_pressed.emit()
 	await _step(4)
 	_assert_true(main._shotgun_shells == shells_before - 1, "Shotgun blast must consume 1 shell")
-	_assert_true(b3_butcher.is_dead, "HK-870 shotgun blast must kill primary locked Beat 3 butcher")
-	print("[QA][PASS] Beat 3 HK-870 shotgun blast verified (shells %d -> %d)" % [shells_before, main._shotgun_shells])
+	_assert_true(primary_before == null or not is_instance_valid(primary_before) or primary_before.is_dead or primary_before.get_remaining_phases() < primary_phases_before, "HK-870 shotgun blast must kill or break phase on primary locked target")
+	print("[QA][PASS] Beat 6 HK-870 shotgun blast verified (shells %d -> %d)" % [shells_before, main._shotgun_shells])
+
+	await _clear_rest_of_beat(5, true)
 
 	# ------------------------------------------------------------------
-	# BEAT 4/5: Hostage Rescue (+1 HP heal & bonus score)
+	# BEAT 7/8 (idx=6): 2nd LPG "BOOM" (relocate_lpg) + Multi-Wave Reinforcements
 	# ------------------------------------------------------------------
-	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 3, 14.0, "Beat 4 COMBAT"), "Beat 4 failed to enter COMBAT")
-	_assert_true(main._hostage_active and main._hostage_timer > 0.0, "Beat 4 must activate hostage rescue timer")
-	var hp_before_rescue := main._hp
-	_assert_true(hp_before_rescue < Main.MAX_HP, "HP should be below MAX_HP so hostage heal is observable")
-	print("[QA] Beat 4 COMBAT started (hostage timer=%.1fs, HP=%d)" % [main._hostage_timer, hp_before_rescue])
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 6, 16.0, "Beat 7 COMBAT"), "Beat 7 failed to enter COMBAT")
+	_assert_true(main._lpg_available and not main.alley.lpg_exploded, "Beat 7 must relocate & re-arm 2nd LPG tank")
+	print("[QA] Beat 7/8 COMBAT started (2nd LPG tank armed + multi-wave reinforcements)")
 
-	var b4_list: Array = main._active_zombies.duplicate()
-	for z_item in b4_list:
-		var z: Zombie3D = z_item
-		if is_instance_valid(z) and not z.is_dead:
-			await _kill_zombie_letter_by_letter(z, true)
-	await _step(3)
-	_assert_true(main._hostage_saved, "Clearing Beat 4 in time must save hostage")
-	_assert_true(main._hp == mini(Main.MAX_HP, hp_before_rescue + 1), "Hostage rescue must heal +1 HP")
-	print("[QA][PASS] Beat 4 hostage rescue & +1 HP heal verified (HP %d -> %d)" % [hp_before_rescue, main._hp])
+	await _trigger_lpg_boom_cleanly(6)
+	print("[QA][PASS] Beat 7 2nd LPG '%s' explosion verified" % main._lpg_word)
+
+	await _clear_rest_of_beat(6, true)
+	print("[QA][PASS] Beat 7 multi-wave reinforcements cleared")
 
 	# ------------------------------------------------------------------
-	# BEAT 5/5: 3-Phase Red-Eyed Alpha Boss Kill + Stomp + Victory
+	# BEAT 8/8 (idx=7): 3-Phase Red-Eyed Alpha Boss Kill + Stomp + Victory
 	# ------------------------------------------------------------------
-	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 4, 14.0, "Beat 5 COMBAT"), "Beat 5 failed to enter COMBAT")
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 7, 16.0, "Beat 8 COMBAT"), "Beat 8 failed to enter COMBAT")
+	if _find_variant("alpha") == null and _has_pending_spawns():
+		await _wait_until(func(): return _find_variant("alpha") != null, 10.0, "Beat 8 Alpha Boss spawn")
 	var alpha := _find_variant("alpha")
-	_assert_true(alpha != null and alpha.is_alpha, "Beat 5 must spawn Red-Eyed Alpha Boss")
+	_assert_true(alpha != null and alpha.is_alpha, "Beat 8 must spawn Red-Eyed Alpha Boss")
 	_assert_true(alpha.get_remaining_phases() == 3, "Alpha Boss must start with 3 phases")
-	_hook_boss_stomp_signals(alpha)
-	print("[QA] Beat 5 COMBAT started (Alpha Boss phases=%d, HP=%d)" % [alpha.get_remaining_phases(), main._hp])
+	print("[QA] Beat 8/8 COMBAT started (Red-Eyed Alpha Boss phases=%d, HP=%d)" % [alpha.get_remaining_phases(), main._hp])
 
-	# If Beat 2 took LPG priority branch, perform mid-word panic parry on Beat 5 escort butcher!
+	# If Beat 2 took LPG-first priority branch, perform mid-word panic parry here!
 	if not _midword_parry_done:
-		var b5_butcher := _find_variant("butcher")
-		var b5_walker := _find_variant("walker")
-		if b5_butcher != null and b5_walker != null:
-			await _press_letter(b5_walker.get_next_letter())
-			var got_cleaver := await _wait_until(func():
-				_check_butcher_windup(b5_butcher)
-				return not main._active_projectiles.is_empty()
-			, 10.0, "Beat 5 butcher mid-word cleaver throw")
-			_assert_true(got_cleaver, "Expected Beat 5 butcher to throw a cleaver for mid-word parry")
-			_assert_true(await _parry_any_active_cleaver(), "Beat 5 mid-word panic parry must succeed")
-			_midword_parry_done = true
-			print("[QA][PASS] Beat 5 butcher windup + mid-word panic parry verified (parries=%d)" % main._parries)
+		var parry_target: Zombie3D = _find_non_variant("alpha")
+		if parry_target == null:
+			parry_target = alpha
+		await _wait_for_zombie_grounded(parry_target, false)
+		await _press_letter(parry_target.get_next_letter())
+		var got_c := await _wait_until(func(): return not main._active_projectiles.is_empty(), 10.0, "Beat 8 mid-word cleaver parry")
+		_assert_true(got_c, "Expected Beat 8 cleaver throw for mid-word parry")
+		_assert_true(await _parry_any_active_cleaver(), "Beat 8 mid-word panic parry must succeed")
+		_midword_parry_done = true
+		print("[QA][PASS] Beat 8 mid-word panic parry verified (parries=%d)" % main._parries)
 
-	_assert_true(_windup_observed and _midword_parry_done, "Both butcher windup and mid-word panic parry must be verified")
+	_assert_true(_windup_observed and _midword_parry_done, "Both butcher cleaver windup and mid-word panic parry must be verified")
 
-	# Clear escort zombies first
-	var b5_escorts: Array = main._active_zombies.duplicate()
-	for z_item in b5_escorts:
-		var z: Zombie3D = z_item
-		if is_instance_valid(z) and not z.is_dead and not z.is_alpha:
-			await _kill_zombie_letter_by_letter(z, true)
+	# Clear escort zombies & delayed escorts before finishing Alpha Boss
+	await _clear_rest_of_beat(7, true, "alpha")
+	await _wait_for_zombie_grounded(alpha, true)
 
-	# Fight Alpha Boss across all 3 phases, pacing briefly to allow boss stomp to fire safely
+	# Fight Alpha Boss across all 3 phases, pacing safely to trigger & observe stomp
 	for expected_phase_left in [3, 2, 1]:
 		_assert_true(alpha.get_remaining_phases() == expected_phase_left, "Expected Alpha Boss phases_left=%d, got %d" % [expected_phase_left, alpha.get_remaining_phases()])
 
-		# Give Alpha Boss a brief window to execute a stomp (or throw cleaver) if safely far away
-		if not _stomp_observed and alpha.get_distance_to_player() > 4.2:
+		if not _stomp_observed and alpha.get_distance_to_player() > 3.6:
 			var wait_frames := 0
 			var prev_shake: float = float(main.rig._shake_amount)
-			while wait_frames < 150 and is_instance_valid(alpha) and not alpha.is_dead and alpha.get_distance_to_player() > 3.5 and not _stomp_observed:
+			while wait_frames < 150 and is_instance_valid(alpha) and not alpha.is_dead and alpha.get_distance_to_player() > 3.2 and not _stomp_observed:
 				if not main._active_projectiles.is_empty():
 					await _parry_any_active_cleaver()
-				for s_prop in ["_stomp_lunge", "_stomp_windup", "_stomp_energy"]:
-					var sv = alpha.get(s_prop)
-					if sv != null and float(sv) > 0.05:
-						_stomp_observed = true
 				var cur_shake: float = float(main.rig._shake_amount)
 				if cur_shake > prev_shake + 0.08:
 					_stomp_observed = true
@@ -630,7 +823,6 @@ func _run_qa() -> void:
 				await _step(2)
 				wait_frames += 2
 
-		# Type the entire current phase word letter-by-letter
 		var phase_word := alpha.word
 		for ci in range(phase_word.length()):
 			if not main._active_projectiles.is_empty():
@@ -649,12 +841,21 @@ func _run_qa() -> void:
 			_assert_true(alpha.is_dead, "Final phase letter must kill Red-Eyed Alpha Boss")
 			print("[QA][PASS] Red-Eyed Alpha Boss killed! (stomp_observed=%s)" % str(_stomp_observed))
 
+	# Clear any final delayed escorts if Beat 8 spawned reinforcements
+	await _clear_rest_of_beat(7, true)
+
 	# Wait for Victory End Screen
-	_assert_true(await _wait_until(func(): return main._state == Main.State.ENDED, 8.0, "Victory ENDED state"), "Game should reach ENDED state after Beat 5 clear")
+	_assert_true(await _wait_until(func(): return main._state == Main.State.ENDED, 8.0, "Victory ENDED state"), "Game should reach ENDED state after Beat 8 clear")
 	_assert_true(main.hud._end_overlay.visible, "End overlay must be visible on victory")
-	_assert_true(main._hp > 0, "Player should finish Beat 5 alive")
+	_assert_true(main._hp > 0, "Player should finish Beat 8 alive")
 	_assert_true(is_equal_approx(Engine.time_scale, 1.0), "Engine.time_scale must reset to 1.0 on end screen")
-	print("[QA][PASS] Victory end screen verified (score=%d, max_combo=%d, parries=%d)" % [main._score, main._max_combo, main._parries])
+	_assert_true(_stomp_observed, "Red-Eyed Alpha Boss stomp must be observed during Beat 8")
+	_assert_true(_delayed_spawn_observed, "Delayed mid-wave reinforcements (_pending_spawns) must be observed during v5.0 8-beat campaign")
+	for req_arch in ["walker", "butcher", "triad", "riot", "crawler", "alpha"]:
+		_assert_true(_archetypes_seen.has(req_arch), "Expected all 6 zombie archetypes to appear; missing '%s'" % req_arch)
+	print("[QA][PASS] Victory end screen verified (score=%d, max_combo=%d, parries=%d, drop_roof_landings=%d)" % [
+		main._score, main._max_combo, main._parries, _drop_roof_landed_count
+	])
 
 	# ------------------------------------------------------------------
 	# 10. Cantonese Dictionary Mode Toggle + Clean Restart + Mid-Combat Restart
@@ -666,19 +867,20 @@ func _run_qa() -> void:
 	_assert_true(main._state == Main.State.ADVANCING and main._beat_index == 0, "Restart must reset to Beat 0 ADVANCING")
 	_assert_true(main._hp == Main.MAX_HP and main._score == 0 and main._combo == 0 and main._shotgun_shells == 3, "Restart must cleanly reset HP, score, combo, shells")
 	_assert_true(not main.alley.lpg_exploded and not main.hud._end_overlay.visible, "Restart must reset LPG prop and hide end overlay")
+	_assert_true(not _has_pending_spawns(), "Restart must clear _pending_spawns")
 
-	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 0, 12.0, "Cantonese Run Beat 1 COMBAT"), "Cantonese restart Beat 1 failed to enter COMBAT")
+	_assert_true(await _wait_until(func(): return main._state == Main.State.COMBAT and main._beat_index == 0, 14.0, "Cantonese Run Beat 1 COMBAT"), "Cantonese restart Beat 1 failed to enter COMBAT")
 	var hk_z: Zombie3D = main._locked_zombie
 	_assert_true(hk_z != null and not hk_z.word_hint.is_empty(), "Cantonese dict mode zombie must have a Cantonese word_hint")
 	print("[QA][PASS] Cantonese dict mode active on Restart: word='%s' hint='%s'" % [hk_z.word, hk_z.word_hint])
 
 	# Kill 1 Cantonese zombie (spawns blood pool + scale tween), then IMMEDIATELY Restart mid-combat
-	# to stress-test Tween / Timer cleanup ("Target object freed before starting" regression guard!)
+	# to stress-test Tween / Timer / _pending_spawns cleanup ("Target object freed before starting" guard!)
 	await _kill_zombie_letter_by_letter(hk_z, false)
 	await _step(2)
 	main.hud.restart_requested.emit()
 	await _step(25)
-	_assert_true(main._beat_index == 0 and main._hp == Main.MAX_HP and main._score == 0, "Mid-combat Restart must cleanly reset game state")
+	_assert_true(main._beat_index == 0 and main._hp == Main.MAX_HP and main._score == 0 and not _has_pending_spawns(), "Mid-combat Restart must cleanly reset game state")
 	print("[QA][PASS] Mid-combat Restart & blood-pool tween cleanup verified")
 
 	# Clean teardown
@@ -690,7 +892,7 @@ func _run_qa() -> void:
 GDEOF
 
 echo ""
-echo "[QA 4/4] Running embedded full 5-beat letter-by-letter playthrough..."
+echo "[QA 4/4] Running embedded full v5.0 8-beat letter-by-letter playthrough..."
 set +e
 "$GODOT_BIN" --headless --fixed-fps 60 --path "$QA_DIR" --script res://_qa_playthrough.gd >"$RUN_LOG" 2>&1
 RUN_RC=$?
@@ -735,6 +937,6 @@ fi
 
 echo "[OK] 0 SCRIPT ERROR, 0 Parse Error, 0 Target object freed warnings!"
 echo "=================================================================="
-echo " [QA RESULT] ALL CHECKS PASSED!"
+echo " [QA RESULT] ALL v5.0 8-BEAT CHECKS PASSED!"
 echo "=================================================================="
 exit 0

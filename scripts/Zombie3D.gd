@@ -1,20 +1,22 @@
 extends Node3D
 class_name Zombie3D
 
-## v4.0 Sprint A Hong Kong Archetype 3D Zombie:
-## - 4 distinct visual archetypes mapped cleanly onto zombie.glb UVs:
-##     "walker"  : Classic Mong Kok alley zombie
-##     "butcher" : Blood-stained HK wet-market butcher + 3D Steel Cleaver in hand (throws spinning cleavers!)
-##     "triad"   : Tattooed Mong Kok triad sprinter (fast erratic stride)
-##     "alpha"   : Charred Red-Eyed Kowloon Alpha Boss (glowing crimson eyes/veins + giant cleaver + throws cleavers!)
+## v5.0 Hong Kong Archetype 3D Zombie (6 Archetypes + Dramatic Entrances):
+## - "walker"  : Classic Mong Kok alley zombie
+## - "butcher" : Blood-stained HK wet-market butcher + 3D Steel Cleaver (0.8s crimson windup throw!)
+## - "triad"   : Tattooed Mong Kok triad sprinter (hunched aggressive sprint stride)
+## - "riot"    : Armored HK tactical riot zombie (3D Riot Helmet + breakable Ballistic Shield!)
+## - "crawler" : Toxic glowing green night-stalker (low hunched posture + fast sinusoidal zigzag!)
+## - "alpha"   : Charred Red-Eyed Kowloon Alpha Boss (heartbeat crimson emission + giant cleaver + stomps!)
+## - Dramatic entrances: configure_entrance("drop_roof") & configure_entrance("side_ambush", offset)
 ## - Zero floating (horizontal Mixamo root-motion locked) + real Skeleton3D bone recoil & grounded death collapse
-## - Supports Bullet-Time speed scaling & Shotgun heavy knockback blast!
 
 signal reached_player(zombie: Zombie3D)
 signal phase_broken(zombie: Zombie3D, remaining_phases: int)
 signal cleaver_windup_started(zombie: Zombie3D)
 signal threw_cleaver(zombie: Zombie3D, origin_pos: Vector3)
 signal alpha_stomped(zombie: Zombie3D)
+signal landed_heavy(zombie: Zombie3D)
 signal died(zombie: Zombie3D)
 
 @export var model_path: String = "res://assets/models/zombie.glb"
@@ -66,6 +68,7 @@ const ALPHA_STOMP_INTERVAL: float = 1.45
 var _meshes: Array[MeshInstance3D] = []
 var _variant_mat: StandardMaterial3D = null
 var _cleaver_blade_mat: StandardMaterial3D = null
+var _riot_shield: Node3D = null
 var _flash_mat: StandardMaterial3D
 var _lock_ring: MeshInstance3D
 
@@ -85,8 +88,17 @@ var _death_fall_side: float = 1.0
 var _using_native_death: bool = false
 var _twitch_phase: float = 0.0
 var _stride_phase: float = 0.0
+var _crawler_weave_phase: float = 0.0
+var _crawler_weave_dir: float = 1.0
 var _alpha_pulse_phase: float = 0.0
 var _alpha_stomp_timer: float = ALPHA_STOMP_INTERVAL
+
+var _entrance_style: String = ""
+var _entrance_timer: float = 0.0
+var _entrance_duration: float = 0.0
+var _ambush_start_pos: Vector3 = Vector3.ZERO
+var _ambush_target_pos: Vector3 = Vector3.ZERO
+var _pending_ambush_offset: Vector3 = Vector3.ZERO
 
 
 func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.82, p_variant: String = "walker", p_hints: Array = []) -> void:
@@ -118,11 +130,44 @@ func get_remaining_phases() -> int:
 	return word_queue.size()
 
 
+func configure_entrance(style: String, side_offset: Vector3 = Vector3.ZERO) -> void:
+	_entrance_style = style
+	if style == "drop_roof":
+		_entrance_duration = 0.44
+		_entrance_timer = 0.44
+		if _model_pivot != null:
+			_model_pivot.position = Vector3(0.0, 5.2, 0.0)
+	elif style == "side_ambush":
+		_entrance_duration = 0.55
+		_entrance_timer = 0.55
+		var flat_offset := Vector3(side_offset.x, 0.0, side_offset.z)
+		if is_inside_tree():
+			_ambush_target_pos = Vector3(global_position.x, 0.0, global_position.z)
+			_ambush_start_pos = _ambush_target_pos + flat_offset
+			global_position = _ambush_start_pos
+			_pending_ambush_offset = Vector3.ZERO
+		else:
+			_pending_ambush_offset = flat_offset
+	else:
+		_entrance_duration = 0.0
+		_entrance_timer = 0.0
+
+
 func _ready() -> void:
 	process_priority = 50
 	_twitch_phase = randf_range(0.0, TAU)
+	_crawler_weave_phase = randf_range(0.0, TAU)
+	_crawler_weave_dir = -1.0 if randf() < 0.5 else 1.0
 	_model_pivot = Node3D.new()
 	add_child(_model_pivot)
+
+	if _entrance_style == "drop_roof" and _entrance_timer > 0.0:
+		_model_pivot.position = Vector3(0.0, 5.2, 0.0)
+	elif _entrance_style == "side_ambush" and _entrance_timer > 0.0 and _pending_ambush_offset != Vector3.ZERO:
+		_ambush_target_pos = Vector3(global_position.x, 0.0, global_position.z)
+		_ambush_start_pos = _ambush_target_pos + _pending_ambush_offset
+		global_position = _ambush_start_pos
+		_pending_ambush_offset = Vector3.ZERO
 
 	_flash_mat = StandardMaterial3D.new()
 	_flash_mat.albedo_color = Color(1.0, 0.18, 0.16)
@@ -141,6 +186,8 @@ func _build_variant_material() -> void:
 	var skin_map := {
 		"butcher": "res://assets/textures/zombie_skin_butcher.png",
 		"triad": "res://assets/textures/zombie_skin_triad.png",
+		"riot": "res://assets/textures/zombie_skin_riot.png",
+		"crawler": "res://assets/textures/zombie_skin_crawler.png",
 		"alpha": "res://assets/textures/zombie_skin_alpha.png",
 	}
 	if not skin_map.has(variant):
@@ -152,8 +199,8 @@ func _build_variant_material() -> void:
 	_variant_mat = StandardMaterial3D.new()
 	_variant_mat.albedo_texture = load(tex_path) as Texture2D
 	_variant_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_variant_mat.roughness = 0.68
-	_variant_mat.metallic = 0.08
+	_variant_mat.roughness = 0.78 if variant == "riot" else 0.68
+	_variant_mat.metallic = 0.35 if variant == "riot" else 0.08
 	if ResourceLoader.exists("res://assets/textures/zombie_normal.png"):
 		_variant_mat.normal_enabled = true
 		_variant_mat.normal_texture = load("res://assets/textures/zombie_normal.png") as Texture2D
@@ -164,6 +211,12 @@ func _build_variant_material() -> void:
 		_variant_mat.emission_texture = load("res://assets/textures/zombie_alpha_emission.png") as Texture2D
 		_variant_mat.emission = Color(1.0, 0.25, 0.15)
 		_variant_mat.emission_energy_multiplier = 2.6
+	elif variant == "crawler" and ResourceLoader.exists("res://assets/textures/zombie_crawler_emission.png"):
+		_variant_mat.emission_enabled = true
+		_variant_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+		_variant_mat.emission_texture = load("res://assets/textures/zombie_crawler_emission.png") as Texture2D
+		_variant_mat.emission = Color(0.28, 1.0, 0.32)
+		_variant_mat.emission_energy_multiplier = 2.0
 
 
 func _load_glb_model() -> void:
@@ -193,6 +246,8 @@ func _load_glb_model() -> void:
 				_map_skeleton_bones()
 				if variant == "butcher" or variant == "alpha":
 					_attach_hand_cleaver()
+				elif variant == "riot":
+					_attach_riot_gear()
 
 			_anim_player = _find_anim_player(inst)
 			if _anim_player:
@@ -273,6 +328,163 @@ func _reset_cleaver_blade_material() -> void:
 		_cleaver_blade_mat.emission_enabled = false
 		_cleaver_blade_mat.emission = Color(0.0, 0.0, 0.0)
 		_cleaver_blade_mat.emission_energy_multiplier = 0.0
+
+
+func _attach_riot_gear() -> void:
+	if _skeleton == null:
+		return
+	var helmet_mat := StandardMaterial3D.new()
+	helmet_mat.albedo_color = Color(0.07, 0.10, 0.16)
+	helmet_mat.metallic = 0.48
+	helmet_mat.roughness = 0.34
+
+	var visor_mat := StandardMaterial3D.new()
+	visor_mat.albedo_color = Color(0.58, 0.84, 1.0)
+	visor_mat.metallic = 0.72
+	visor_mat.roughness = 0.16
+	visor_mat.emission_enabled = true
+	visor_mat.emission = Color(0.45, 0.80, 1.0)
+	visor_mat.emission_energy_multiplier = 2.1
+
+	# 1. Tactical dark HK Riot Helmet on Head bone (Mixamo cm-space!)
+	if _b_head >= 0:
+		var head_attach := BoneAttachment3D.new()
+		head_attach.bone_name = _skeleton.get_bone_name(_b_head)
+		_skeleton.add_child(head_attach)
+
+		var helmet_root := Node3D.new()
+		helmet_root.scale = Vector3.ONE * 100.0
+		helmet_root.position = Vector3(0.0, 10.5, 1.0)
+		head_attach.add_child(helmet_root)
+
+		var dome := MeshInstance3D.new()
+		var dm := SphereMesh.new()
+		dm.radius = 0.145
+		dm.height = 0.23
+		dm.radial_segments = 12
+		dm.rings = 6
+		dome.mesh = dm
+		dome.material_override = helmet_mat
+		helmet_root.add_child(dome)
+
+		var face_visor := MeshInstance3D.new()
+		var vm := BoxMesh.new()
+		vm.size = Vector3(0.22, 0.075, 0.06)
+		face_visor.mesh = vm
+		face_visor.material_override = visor_mat
+		face_visor.position = Vector3(0.0, -0.02, 0.125)
+		helmet_root.add_child(face_visor)
+
+	# 2. Heavy Ballistic Riot Shield with glowing silver/blue visor strip on LeftForeArm
+	if _b_lforearm >= 0:
+		var shield_attach := BoneAttachment3D.new()
+		shield_attach.bone_name = _skeleton.get_bone_name(_b_lforearm)
+		_skeleton.add_child(shield_attach)
+
+		var shield_root := Node3D.new()
+		shield_root.scale = Vector3.ONE * 100.0
+		shield_root.position = Vector3(0.0, 14.0, 11.0)
+		shield_root.rotation_degrees = Vector3(0.0, 14.0, -10.0)
+		shield_attach.add_child(shield_root)
+		_riot_shield = shield_root
+
+		var body := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.50, 0.90, 0.055)
+		body.mesh = bm
+		body.material_override = helmet_mat
+		shield_root.add_child(body)
+
+		var strip := MeshInstance3D.new()
+		var sm := BoxMesh.new()
+		sm.size = Vector3(0.36, 0.10, 0.068)
+		strip.mesh = sm
+		strip.material_override = visor_mat
+		strip.position = Vector3(0.0, 0.22, 0.008)
+		shield_root.add_child(strip)
+
+		for trim_y in [-0.42, 0.42]:
+			var trim := MeshInstance3D.new()
+			var tm := BoxMesh.new()
+			tm.size = Vector3(0.52, 0.055, 0.07)
+			trim.mesh = tm
+			trim.material_override = visor_mat
+			trim.position = Vector3(0.0, float(trim_y), 0.0)
+			shield_root.add_child(trim)
+
+
+func _break_riot_shield() -> void:
+	if _riot_shield != null and is_instance_valid(_riot_shield) and _riot_shield.visible:
+		var burst_pos: Vector3 = _riot_shield.global_position
+		_riot_shield.visible = false
+		_spawn_shield_break_sparks(burst_pos)
+
+
+func _spawn_shield_break_sparks(world_pos: Vector3) -> void:
+	var p := CPUParticles3D.new()
+	p.one_shot = true
+	p.explosiveness = 0.95
+	p.amount = 22
+	p.lifetime = 0.42
+	p.direction = Vector3(0.0, 0.55, 0.6)
+	p.spread = 85.0
+	p.gravity = Vector3(0.0, -12.0, 0.0)
+	p.initial_velocity_min = 2.8
+	p.initial_velocity_max = 6.5
+	p.scale_amount_min = 0.6
+	p.scale_amount_max = 1.4
+
+	var spark_mesh := BoxMesh.new()
+	spark_mesh.size = Vector3(0.04, 0.04, 0.10)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(0.82, 0.95, 1.0)
+	mat.emission_enabled = true
+	mat.emission = Color(0.55, 0.88, 1.0)
+	mat.emission_energy_multiplier = 4.2
+	spark_mesh.material = mat
+	p.mesh = spark_mesh
+
+	var host: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host.add_child(p)
+	p.global_position = world_pos
+	p.emitting = true
+
+	var cleanup := get_tree().create_timer(0.75)
+	cleanup.timeout.connect(func():
+		if is_instance_valid(p):
+			p.queue_free()
+	)
+
+
+func _spawn_landing_impact_ring() -> void:
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.28
+	tm.outer_radius = 0.44
+	tm.rings = 12
+	tm.ring_segments = 8
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.86, 0.88, 0.92, 0.82)
+	mat.emission_enabled = true
+	mat.emission = Color(0.70, 0.78, 0.90)
+	mat.emission_energy_multiplier = 1.8
+	ring.mesh = tm
+	ring.material_override = mat
+	ring.add_to_group("slice_cleanup")
+
+	var host: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host.add_child(ring)
+	ring.global_position = Vector3(global_position.x, 0.04, global_position.z)
+	ring.scale = Vector3(0.35, 1.0, 0.35)
+
+	var tw := ring.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(ring, "scale", Vector3(2.4, 1.0, 2.4), 0.36).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.36)
+	tw.chain().tween_callback(ring.queue_free)
 
 
 func _collect_meshes(node: Node) -> void:
@@ -505,6 +717,7 @@ func apply_letter_hit() -> bool:
 			word_hint = word_hints[0] if not word_hints.is_empty() else ""
 			typed_count = 0
 			_spawn_blood_burst(impact_pos, 30, 4.0)
+			_break_riot_shield()
 			phase_broken.emit(self, word_queue.size())
 			return false
 	else:
@@ -541,6 +754,7 @@ func apply_shotgun_blast(is_primary_target: bool) -> bool:
 			word = word_queue[0]
 			word_hint = word_hints[0] if not word_hints.is_empty() else ""
 			typed_count = 0
+			_break_riot_shield()
 			phase_broken.emit(self, word_queue.size())
 			return false
 	return false
@@ -566,6 +780,8 @@ func _trigger_death() -> void:
 	_is_winding_up_cleaver = false
 	_windup_timer = 0.0
 	_throw_windup = 0.0
+	_entrance_style = ""
+	_entrance_timer = 0.0
 	_reset_cleaver_blade_material()
 	_death_timer = 0.0
 	_death_fall_side = -1.0 if randf() < 0.5 else 1.0
@@ -777,27 +993,48 @@ func _process(delta: float) -> void:
 					_cleaver_blade_mat.emission_energy_multiplier = 3.5
 				cleaver_windup_started.emit(self)
 
+	# Dramatic Entrance Handling ("drop_roof" / "side_ambush")
+	var in_entrance: bool = (_entrance_timer > 0.0)
+	var pivot_y: float = 0.0
+	if in_entrance:
+		_entrance_timer = maxf(0.0, _entrance_timer - delta)
+		var ent_t: float = 1.0 - (_entrance_timer / maxf(0.01, _entrance_duration))
+		if _entrance_style == "drop_roof":
+			pivot_y = lerpf(5.2, 0.0, ent_t * ent_t)
+			if _entrance_timer <= 0.0:
+				_entrance_style = ""
+				pivot_y = 0.0
+				_spawn_landing_impact_ring()
+				landed_heavy.emit(self)
+		elif _entrance_style == "side_ambush":
+			var ease_out: float = 1.0 - (1.0 - ent_t) * (1.0 - ent_t)
+			global_position = _ambush_start_pos.lerp(_ambush_target_pos, ease_out)
+			if _entrance_timer <= 0.0:
+				_entrance_style = ""
+				global_position = _ambush_target_pos
+
 	global_position.y = 0.0
-	_model_pivot.position = Vector3.ZERO
+	_model_pivot.position = Vector3(0.0, pivot_y, 0.0)
 	_model_pivot.rotation_degrees = Vector3.ZERO
 
-	_twitch_phase += delta * (5.2 if variant == "triad" else 3.8) * speed_multiplier
-	_stride_phase += delta * (11.5 if variant == "triad" else 5.0) * speed_multiplier
+	_twitch_phase += delta * (5.2 if (variant == "triad" or variant == "crawler") else 3.8) * speed_multiplier
+	_stride_phase += delta * (11.5 if variant == "triad" else (9.2 if variant == "crawler" else 5.0)) * speed_multiplier
 	if _skeleton:
 		_lock_hips_xz()
 		var twitch := sin(_twitch_phase) * 6.5 + sin(_twitch_phase * 2.7) * 3.8
 		var is_triad: bool = (variant == "triad")
-		var triad_hunch: float = 28.0 if is_triad else 0.0
-		var triad_sway: float = sin(_stride_phase) * 7.5 if is_triad else 0.0
-		var triad_head_lift: float = -14.0 if is_triad else 0.0
+		var is_crawler: bool = (variant == "crawler")
+		var archetype_hunch: float = 42.0 if is_crawler else (28.0 if is_triad else 0.0)
+		var archetype_sway: float = sin(_stride_phase) * (9.0 if is_crawler else 7.5) if (is_triad or is_crawler) else 0.0
+		var archetype_head_lift: float = -28.0 if is_crawler else (-14.0 if is_triad else 0.0)
 
-		_add_bone_rot(_b_head, Vector3(triad_head_lift - 22.0 * _recoil_energy, _recoil_side * 16.0 * _recoil_energy, twitch))
-		_add_bone_rot(_b_neck, Vector3((triad_head_lift * 0.45) - 14.0 * _recoil_energy, _recoil_side * 8.0 * _recoil_energy, 0.0))
+		_add_bone_rot(_b_head, Vector3(archetype_head_lift - 22.0 * _recoil_energy, _recoil_side * 16.0 * _recoil_energy, twitch))
+		_add_bone_rot(_b_neck, Vector3((archetype_head_lift * 0.45) - 14.0 * _recoil_energy, _recoil_side * 8.0 * _recoil_energy, 0.0))
 
-		var spine_pitch := triad_hunch - 24.0 * _recoil_energy + 22.0 * _attack_lunge - 18.0 * _throw_windup
-		var spine_yaw := _recoil_side * 12.0 * _recoil_energy - 14.0 * _throw_windup + triad_sway
-		_add_bone_rot(_b_spine, Vector3(spine_pitch * 0.45, spine_yaw * 0.55, triad_sway * 0.35))
-		_add_bone_rot(_b_spine1, Vector3(spine_pitch * 0.55, spine_yaw * 0.45, -triad_sway * 0.25))
+		var spine_pitch := archetype_hunch - 24.0 * _recoil_energy + 22.0 * _attack_lunge - 18.0 * _throw_windup
+		var spine_yaw := _recoil_side * 12.0 * _recoil_energy - 14.0 * _throw_windup + archetype_sway
+		_add_bone_rot(_b_spine, Vector3(spine_pitch * 0.45, spine_yaw * 0.55, archetype_sway * 0.35))
+		_add_bone_rot(_b_spine1, Vector3(spine_pitch * 0.55, spine_yaw * 0.45, -archetype_sway * 0.25))
 
 		if _throw_windup > 0.02:
 			_add_bone_rot(_b_rarm, Vector3(-84.0 * _throw_windup, -14.0 * _throw_windup, -28.0 * _throw_windup))
@@ -809,16 +1046,34 @@ func _process(delta: float) -> void:
 			_add_bone_rot(_b_lforearm, Vector3((-46.0 - maxf(0.0, pump) * 20.0) * sprint_blend, 0.0, 16.0 * sprint_blend))
 			_add_bone_rot(_b_rarm, Vector3((18.0 - pump * 36.0) * sprint_blend, -14.0 * sprint_blend, -22.0 * sprint_blend))
 			_add_bone_rot(_b_rforearm, Vector3((-46.0 - maxf(0.0, -pump) * 20.0) * sprint_blend, 0.0, -16.0 * sprint_blend))
+		elif is_crawler:
+			var stalk_blend: float = 1.0 - clampf(_recoil_energy * 0.65, 0.0, 0.65)
+			var claw: float = sin(_stride_phase) * stalk_blend
+			_add_bone_rot(_b_larm, Vector3((-34.0 + claw * 28.0) * stalk_blend, 12.0 * stalk_blend, 18.0 * stalk_blend))
+			_add_bone_rot(_b_lforearm, Vector3((-28.0 - claw * 16.0) * stalk_blend, 0.0, 12.0 * stalk_blend))
+			_add_bone_rot(_b_rarm, Vector3((-34.0 - claw * 28.0) * stalk_blend, -12.0 * stalk_blend, -18.0 * stalk_blend))
+			_add_bone_rot(_b_rforearm, Vector3((-28.0 + claw * 16.0) * stalk_blend, 0.0, -12.0 * stalk_blend))
 		elif _recoil_energy > 0.02:
 			if _recoil_side > 0.0:
 				_add_bone_rot(_b_rarm, Vector3(-28.0 * _recoil_energy, 0.0, -18.0 * _recoil_energy))
 			else:
 				_add_bone_rot(_b_larm, Vector3(-28.0 * _recoil_energy, 0.0, 18.0 * _recoil_energy))
 
+	if in_entrance:
+		return
+
 	var recoil_slow := 1.0 - clampf(_recoil_energy * 0.85, 0.0, 0.85)
 	var windup_slow := 0.35 if _is_winding_up_cleaver else 1.0
 	if dist > 1.75:
-		global_position += to_player.normalized() * (move_speed * speed_multiplier * recoil_slow * windup_slow) * delta
+		var fwd_dir: Vector3 = to_player.normalized()
+		var step_vec: Vector3 = fwd_dir * (move_speed * speed_multiplier * recoil_slow * windup_slow)
+		if variant == "crawler":
+			_crawler_weave_phase += delta * 5.2 * speed_multiplier
+			var right_dir := Vector3(-fwd_dir.z, 0.0, fwd_dir.x)
+			var weave_amp: float = clampf((dist - 1.9) / 2.2, 0.0, 1.0)
+			step_vec += right_dir * (cos(_crawler_weave_phase) * 2.15 * _crawler_weave_dir * weave_amp * speed_multiplier * recoil_slow)
+		global_position += step_vec * delta
+		global_position.y = 0.0
 		if is_alpha:
 			_alpha_stomp_timer -= delta * speed_multiplier
 			if _alpha_stomp_timer <= 0.0:

@@ -1,13 +1,12 @@
 extends Node3D
 class_name MongKokAlley
 
-## v3.0 Photorealistic 3D Mong Kok Rainy Neon Narrow Alley (Mobile 60 FPS):
-## - AI-generated photorealistic Tong Lau facade with warmly glowing apartment windows (zero GPU light cost!)
-## - Towering Hong Kong rainy night skyline backdrop rising into storm clouds
-## - Photorealistic wet asphalt road with storm drain grates & puddle roughness reflections
-## - Authentic HK corrugated "請勿泊車 出入口" shopfront shutters
-## - Textured rusty HK AC condenser units (zero grey primitive boxes!) + steel neon mounting trusses
-## - Overhead glowing alley fluorescent tubes + interactive red LPG gas tank + hostage prop
+## v5.0 Photorealistic 3-Segment Z-Shaped Mong Kok & Kowloon Wet Market (Mobile 60 FPS):
+## - Segment 1: Narrow rainy Mong Kok neon alley + crashed HK Red Taxi + 金龍冰室 Cha Chaan Teng
+## - Segment 2: 90° Right turn side alley with glowing shopfronts & hostage rescue beat
+## - Segment 3: 90° Left turn into 九龍街市暴雨廣場 (ceramic wet-market tiled walls, Dai Pai Dong canopies,
+##   FEHD 食環署 dumpsters, overhead warm market bulb strings, 旺角大排檔 & 封鎖疫區 neon signs)
+## - Strict mobile light budget: <= 6 OmniLight3D nodes total across all 3 segments!
 
 signal lightning_struck
 
@@ -42,13 +41,18 @@ func _ready() -> void:
 
 
 func reset_interactive_props() -> void:
+	relocate_lpg(Vector3(1.55, 0.0, -14.2))
+	if hostage_root:
+		hostage_root.visible = false
+
+
+func relocate_lpg(world_pos: Vector3) -> void:
 	lpg_exploded = false
 	if lpg_root:
+		lpg_root.position = world_pos
 		lpg_root.visible = true
 	if lpg_light:
 		lpg_light.light_energy = 1.6
-	if hostage_root:
-		hostage_root.visible = false
 
 
 func show_hostage(show: bool) -> void:
@@ -221,27 +225,36 @@ func _build_skyline_backdrops() -> void:
 	b1.position = Vector3(0.0, 14.5, -34.0)
 	add_child(b1)
 
-	# Far backdrop beyond Segment 2 dead-end
+	# Far backdrop beyond Segment 2 east wall
 	var b2 := MeshInstance3D.new()
 	var q2 := QuadMesh.new()
 	q2.size = Vector2(36.0, 21.0)
 	b2.mesh = q2
 	b2.material_override = sky_mat
-	b2.position = Vector3(34.0, 14.5, -24.0)
+	b2.position = Vector3(36.0, 14.5, -24.0)
 	b2.rotation_degrees = Vector3(0.0, -90.0, 0.0)
 	add_child(b2)
 
-	# Overhead dark storm sky canopy closing the top void cleanly
+	# Far backdrop beyond Segment 3 Wet Market Courtyard dead-end
+	var b3 := MeshInstance3D.new()
+	var q3 := QuadMesh.new()
+	q3.size = Vector2(40.0, 22.0)
+	b3.mesh = q3
+	b3.material_override = sky_mat
+	b3.position = Vector3(26.0, 15.0, -64.0)
+	add_child(b3)
+
+	# Extended overhead dark storm sky canopy closing the top void across all 3 segments
 	var top_mat := StandardMaterial3D.new()
 	top_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	top_mat.albedo_texture = sky_tex
 	top_mat.albedo_color = Color(0.45, 0.52, 0.68)
 	var top := MeshInstance3D.new()
 	var pt := PlaneMesh.new()
-	pt.size = Vector2(44.0, 44.0)
+	pt.size = Vector2(58.0, 82.0)
 	top.mesh = pt
 	top.material_override = top_mat
-	top.position = Vector3(12.0, 14.2, -16.0)
+	top.position = Vector3(14.0, 14.2, -26.0)
 	top.rotation_degrees = Vector3(180.0, 0.0, 0.0)
 	add_child(top)
 
@@ -306,6 +319,50 @@ func _make_ac_material() -> StandardMaterial3D:
 	return mat
 
 
+func _make_cafe_shopfront_material() -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.98, 0.98, 1.0)
+	mat.albedo_texture = _load_tex("res://assets/textures/cafe_shopfront_albedo.png")
+	mat.normal_enabled = true
+	mat.normal_texture = _load_tex("res://assets/textures/cafe_shopfront_normal.png")
+	mat.normal_scale = 1.15
+	var em_tex := _load_tex("res://assets/textures/cafe_shopfront_emission.png")
+	if em_tex != null:
+		mat.emission_enabled = true
+		mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+		mat.emission_texture = em_tex
+		mat.emission = Color(1.0, 0.94, 0.80)
+		mat.emission_energy_multiplier = 2.0
+	mat.metallic = 0.25
+	mat.roughness = 0.34
+	return mat
+
+
+func _make_wet_market_wall_material(uv_scale: Vector3) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.94, 0.95, 0.97)
+	mat.albedo_texture = _load_tex("res://assets/textures/wet_market_wall_albedo.png")
+	mat.normal_enabled = true
+	mat.normal_texture = _load_tex("res://assets/textures/wet_market_wall_normal.png")
+	mat.normal_scale = 1.25
+	mat.metallic = 0.14
+	mat.roughness = 0.38
+	mat.uv1_scale = uv_scale
+	return mat
+
+
+func _make_dumpster_material() -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.97, 0.96)
+	mat.albedo_texture = _load_tex("res://assets/textures/dumpster_albedo.png")
+	mat.normal_enabled = true
+	mat.normal_texture = _load_tex("res://assets/textures/dumpster_normal.png")
+	mat.normal_scale = 1.2
+	mat.metallic = 0.48
+	mat.roughness = 0.46
+	return mat
+
+
 func _add_box(size: Vector3, pos: Vector3, mat: Material, rot_y_deg: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mesh := BoxMesh.new()
@@ -331,7 +388,8 @@ func _add_wall_quad(size: Vector2, pos: Vector3, rot_y_deg: float, mat: Material
 
 
 func _build_alley_architecture() -> void:
-	# Photorealistic wet HK alley tarmac floor
+	# Photorealistic wet HK alley tarmac floor across all 3 Z-shaped segments (non-overlapping, zero z-fighting!)
+	# Segment 1: X in [-3.4, +3.4], Z in [-27.6, +6.0]
 	var f1 := MeshInstance3D.new()
 	var pm1 := PlaneMesh.new()
 	pm1.size = Vector2(6.8, 33.6)
@@ -340,55 +398,118 @@ func _build_alley_architecture() -> void:
 	f1.position = Vector3(0.0, 0.0, -10.8)
 	add_child(f1)
 
+	# Segment 2: X in [+3.4, +22.5], Z in [-27.6, -20.4]
 	var f2 := MeshInstance3D.new()
 	var pm2 := PlaneMesh.new()
-	pm2.size = Vector2(24.0, 7.2)
+	pm2.size = Vector2(19.1, 7.2)
 	f2.mesh = pm2
-	f2.material_override = _make_wet_ground_material(Vector3(5.6, 1.6, 1.0))
-	f2.position = Vector3(15.4, 0.0, -24.0)
+	f2.material_override = _make_wet_ground_material(Vector3(4.5, 1.6, 1.0))
+	f2.position = Vector3(12.95, 0.0, -24.0)
 	add_child(f2)
 
-	# Raised wet concrete kerbs
+	# Segment 3 (九龍街市暴雨廣場): X in [+22.5, +29.5] (width 7.0m, center X=26.0), Z in [-56.5, -20.5] (length 36.0m)
+	var f3 := MeshInstance3D.new()
+	var pm3 := PlaneMesh.new()
+	pm3.size = Vector2(7.0, 36.2)
+	f3.mesh = pm3
+	f3.material_override = _make_wet_ground_material(Vector3(1.65, 8.5, 1.0))
+	f3.position = Vector3(26.0, 0.0, -38.5)
+	add_child(f3)
+
+	# Raised wet concrete kerbs across Segments 1, 2, 3
 	var kerb_mat := StandardMaterial3D.new()
 	kerb_mat.albedo_color = Color(0.24, 0.25, 0.28)
 	kerb_mat.roughness = 0.36
 	kerb_mat.metallic = 0.14
 	_add_box(Vector3(0.45, 0.16, 33.0), Vector3(-3.1, 0.08, -10.5), kerb_mat)
 	_add_box(Vector3(0.45, 0.16, 26.5), Vector3(3.1, 0.08, -7.25), kerb_mat)
-	_add_box(Vector3(23.5, 0.16, 0.45), Vector3(15.0, 0.08, -27.2), kerb_mat)
-	_add_box(Vector3(23.5, 0.16, 0.45), Vector3(15.0, 0.08, -20.8), kerb_mat)
+	_add_box(Vector3(19.2, 0.16, 0.45), Vector3(12.9, 0.08, -27.2), kerb_mat)
+	_add_box(Vector3(26.0, 0.16, 0.45), Vector3(16.3, 0.08, -20.72), kerb_mat)
+	_add_box(Vector3(0.45, 0.16, 29.0), Vector3(22.72, 0.08, -41.9), kerb_mat)
+	_add_box(Vector3(0.45, 0.16, 35.8), Vector3(29.28, 0.08, -38.5), kerb_mat)
 
-	# Photorealistic Tong Lau Tenement Walls (use clean vertical quads so UV tiling is never stretched!)
-	var wall_h := 13.5
+	# Photorealistic Tong Lau Tenement Walls (clean vertical quads, zero stretched UVs)
+	var wall_h: float = 13.5
 	# Seg 1 Left wall (faces +X)
 	_add_wall_quad(Vector2(34.0, wall_h), Vector3(-3.3, wall_h * 0.5, -10.9), 90.0,
 		_make_wall_material(Vector3(4.8, 2.0, 1.0), Color(0.92, 0.94, 0.98)))
 	# Seg 1 Right wall (faces -X, stops at corner z = -20.5)
 	_add_wall_quad(Vector2(26.5, wall_h), Vector3(3.3, wall_h * 0.5, -7.25), -90.0,
 		_make_wall_material(Vector3(3.8, 2.0, 1.0), Color(0.95, 0.92, 0.96)))
-	# Seg 2 North wall (faces +Z, visible straight ahead at corner!)
-	_add_wall_quad(Vector2(31.0, wall_h), Vector3(12.2, wall_h * 0.5, -27.4), 0.0,
-		_make_wall_material(Vector3(4.4, 2.0, 1.0), Color(0.90, 0.94, 0.98)))
-	# Seg 2 South wall (faces -Z)
-	_add_wall_quad(Vector2(24.0, wall_h), Vector3(15.3, wall_h * 0.5, -20.5), 180.0,
-		_make_wall_material(Vector3(3.4, 2.0, 1.0), Color(0.94, 0.91, 0.95)))
-	# Dead-end wall (faces -X)
-	_add_wall_quad(Vector2(7.6, wall_h), Vector3(27.2, wall_h * 0.5, -24.0), -90.0,
-		_make_wall_material(Vector3(1.2, 2.0, 1.0), Color(0.88, 0.90, 0.94)))
+	# Seg 2 North wall (faces +Z, stops cleanly at X = 22.5 to open up Segment 3!)
+	_add_wall_quad(Vector2(25.8, wall_h), Vector3(9.6, wall_h * 0.5, -27.4), 0.0,
+		_make_wall_material(Vector3(3.7, 2.0, 1.0), Color(0.90, 0.94, 0.98)))
+	# Seg 2 South wall (faces -Z, runs from X = 3.3 to X = 29.5 meeting Seg 3 East wall)
+	_add_wall_quad(Vector2(26.2, wall_h), Vector3(16.4, wall_h * 0.5, -20.5), 180.0,
+		_make_wall_material(Vector3(3.7, 2.0, 1.0), Color(0.94, 0.91, 0.95)))
 
-	# Ground-floor Authentic HK "請勿泊車 出入口" Metal Shop Shutters (1:1 aspect, crisp!)
+	# Seg 2 gritty wet-market ceramic tile accent panels between shopfronts
+	var seg2_tile_mat := _make_wet_market_wall_material(Vector3(0.85, 1.0, 1.0))
+	for x_tile in [11.2, 18.0]:
+		_add_wall_quad(Vector2(3.0, 4.2), Vector3(float(x_tile), 2.1, -27.37), 0.0, seg2_tile_mat)
+		_add_wall_quad(Vector2(3.0, 4.2), Vector3(float(x_tile), 2.1, -20.53), 180.0, seg2_tile_mat)
+
+	# Segment 3 (九龍街市暴雨廣場): lower 4.5m wet-market ceramic tiles + upper 9.5m Tong Lau tenements
+	var lower_h: float = 4.5
+	var upper_h: float = 9.5
+	var upper_y: float = lower_h + upper_h * 0.5
+	# Seg 3 West wall (X = 22.5, faces +X, Z = -27.4 to -56.5, len = 29.1)
+	_add_wall_quad(Vector2(29.1, lower_h), Vector3(22.5, lower_h * 0.5, -41.95), 90.0,
+		_make_wet_market_wall_material(Vector3(6.5, 1.0, 1.0)))
+	_add_wall_quad(Vector2(29.1, upper_h), Vector3(22.5, upper_y, -41.95), 90.0,
+		_make_wall_material(Vector3(4.2, 1.5, 1.0), Color(0.90, 0.93, 0.97)))
+	# Seg 3 East wall (X = 29.5, faces -X, Z = -20.5 to -56.5, len = 36.0)
+	_add_wall_quad(Vector2(36.0, lower_h), Vector3(29.5, lower_h * 0.5, -38.5), -90.0,
+		_make_wet_market_wall_material(Vector3(8.0, 1.0, 1.0)))
+	_add_wall_quad(Vector2(36.0, upper_h), Vector3(29.5, upper_y, -38.5), -90.0,
+		_make_wall_material(Vector3(5.2, 1.5, 1.0), Color(0.93, 0.91, 0.96)))
+	# Seg 3 North dead-end Quarantine wall (Z = -56.5, faces +Z, X = 22.5..29.5)
+	_add_wall_quad(Vector2(7.2, lower_h), Vector3(26.0, lower_h * 0.5, -56.5), 0.0,
+		_make_wet_market_wall_material(Vector3(1.6, 1.0, 1.0)))
+	_add_wall_quad(Vector2(7.2, upper_h), Vector3(26.0, upper_y, -56.5), 0.0,
+		_make_wall_material(Vector3(1.2, 1.5, 1.0), Color(0.88, 0.90, 0.95)))
+
+	# Ground-floor Shopfronts: Alternating Authentic HK Shutters & Glowing 金龍冰室 Cha Chaan Teng!
 	var shut_mat := _make_shutter_material()
-	for z_pos in [-2.8, -9.2, -15.6, -22.2]:
-		_add_wall_quad(Vector2(3.6, 3.2), Vector3(-3.24, 1.62, z_pos), 90.0, shut_mat)
-	for z_pos in [-3.8, -11.5, -17.6]:
-		_add_wall_quad(Vector2(3.6, 3.2), Vector3(3.24, 1.62, z_pos), -90.0, shut_mat)
-	for x_pos in [7.8, 14.6, 21.2]:
-		_add_wall_quad(Vector2(3.6, 3.2), Vector3(x_pos, 1.62, -27.34), 0.0, shut_mat)
-		_add_wall_quad(Vector2(3.6, 3.2), Vector3(x_pos, 1.62, -20.56), 180.0, shut_mat)
-	# Big dead-end shutter gate
-	_add_wall_quad(Vector2(4.6, 3.8), Vector3(27.14, 1.9, -24.0), -90.0, shut_mat)
+	var cafe_mat := _make_cafe_shopfront_material()
 
-	# Glowing white-cyan HK alley fluorescent bulkhead lamps mounted above shutters (zero extra OmniLights!)
+	# Seg 1 West (hero 金龍冰室 right at Beat 3: X = -3.24, Z = -15.6!)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(-3.24, 1.62, -2.8), 90.0, shut_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(-3.24, 1.62, -9.2), 90.0, shut_mat)
+	_add_wall_quad(Vector2(4.0, 3.4), Vector3(-3.24, 1.72, -15.6), 90.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(-3.24, 1.62, -22.2), 90.0, shut_mat)
+
+	# Seg 1 East
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(3.24, 1.62, -3.8), -90.0, shut_mat)
+	_add_wall_quad(Vector2(3.8, 3.3), Vector3(3.24, 1.67, -11.5), -90.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(3.24, 1.62, -17.6), -90.0, shut_mat)
+
+	# Seg 2 North (hero 金龍冰室 right at Beat 5/6: X = 14.6, Z = -27.34!)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(7.8, 1.62, -27.34), 0.0, shut_mat)
+	_add_wall_quad(Vector2(4.0, 3.4), Vector3(14.6, 1.72, -27.34), 0.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(20.2, 1.62, -27.34), 0.0, shut_mat)
+
+	# Seg 2 South
+	_add_wall_quad(Vector2(3.8, 3.3), Vector3(7.8, 1.67, -20.56), 180.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(14.6, 1.62, -20.56), 180.0, shut_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(21.2, 1.62, -20.56), 180.0, shut_mat)
+
+	# Seg 3 West (hero 金龍冰室 right at Beat 7: X = 22.56, Z = -36.5!)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(22.56, 1.62, -30.5), 90.0, shut_mat)
+	_add_wall_quad(Vector2(4.0, 3.4), Vector3(22.56, 1.72, -36.5), 90.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(22.56, 1.62, -43.5), 90.0, shut_mat)
+	_add_wall_quad(Vector2(3.8, 3.3), Vector3(22.56, 1.67, -50.5), 90.0, cafe_mat)
+
+	# Seg 3 East
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(29.44, 1.62, -24.5), -90.0, shut_mat)
+	_add_wall_quad(Vector2(3.8, 3.3), Vector3(29.44, 1.67, -31.5), -90.0, cafe_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(29.44, 1.62, -39.5), -90.0, shut_mat)
+	_add_wall_quad(Vector2(3.6, 3.2), Vector3(29.44, 1.62, -47.5), -90.0, shut_mat)
+
+	# Seg 3 North dead-end Quarantine shutter gate
+	_add_wall_quad(Vector2(4.8, 3.8), Vector3(26.0, 1.9, -56.44), 0.0, shut_mat)
+
+	# Glowing white-cyan HK alley fluorescent bulkhead lamps mounted above shutters (0 OmniLights!)
 	var tube_mat := StandardMaterial3D.new()
 	tube_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	tube_mat.albedo_color = Color(0.92, 0.97, 1.0)
@@ -396,11 +517,15 @@ func _build_alley_architecture() -> void:
 	tube_mat.emission = Color(0.85, 0.94, 1.0)
 	tube_mat.emission_energy_multiplier = 2.6
 	for z_t in [-3.8, -11.5, -17.6]:
-		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(3.2, 3.35, z_t), tube_mat)
+		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(3.2, 3.35, float(z_t)), tube_mat)
 	for z_t in [-2.8, -15.6]:
-		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(-3.2, 3.35, z_t), tube_mat)
-	for x_t in [7.8, 14.6, 21.2]:
-		_add_box(Vector3(1.15, 0.07, 0.08), Vector3(x_t, 3.35, -27.28), tube_mat)
+		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(-3.2, 3.35, float(z_t)), tube_mat)
+	for x_t in [7.8, 14.6, 20.2]:
+		_add_box(Vector3(1.15, 0.07, 0.08), Vector3(float(x_t), 3.35, -27.28), tube_mat)
+	for z_t in [-30.5, -36.5, -43.5, -50.5]:
+		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(22.62, 3.55, float(z_t)), tube_mat)
+	for z_t in [-31.5, -39.5, -47.5]:
+		_add_box(Vector3(0.08, 0.07, 1.15), Vector3(29.38, 3.55, float(z_t)), tube_mat)
 
 
 func _add_neon_sign(tex_path: String, pos: Vector3, size: Vector2, rot_y_deg: float, light_col: Color, light_energy: float, light_range: float, make_flicker: bool = false, add_light: bool = true, bracket_dir: Vector3 = Vector3.ZERO) -> void:
@@ -469,33 +594,47 @@ func _add_neon_sign(tex_path: String, pos: Vector3, size: Vector2, rot_y_deg: fl
 
 
 func _build_neon_signs() -> void:
+	# Light budget discipline: ONLY 3 neon OmniLights (sauna + market + danger) + taxi + lpg + explosion = 6 total!
 	_add_neon_sign("res://assets/textures/neon_pawn.png",
 		Vector3(-2.05, 4.4, -5.8), Vector2(1.35, 2.7), 0.0,
-		Color(1.0, 0.22, 0.30), 3.4, 12.0, false, true, Vector3(-1, 0, 0))
+		Color(1.0, 0.22, 0.30), 3.4, 12.0, false, false, Vector3(-1, 0, 0))
 	_add_neon_sign("res://assets/textures/neon_cafe.png",
 		Vector3(2.05, 4.0, -11.5), Vector2(1.25, 2.5), 0.0,
-		Color(0.08, 0.88, 1.0), 3.6, 12.5, false, true, Vector3(1, 0, 0))
+		Color(0.08, 0.88, 1.0), 3.6, 12.5, false, false, Vector3(1, 0, 0))
 	_add_neon_sign("res://assets/textures/neon_mahjong.png",
 		Vector3(-2.0, 4.8, -17.8), Vector2(1.35, 2.7), 0.0,
 		Color(0.2, 1.0, 0.52), 2.8, 10.0, false, false, Vector3(-1, 0, 0))
 
-	# 90-degree corner hero flickering pink neon ("桑拿夜市")
+	# 90-degree Seg 1->2 corner hero flickering pink neon ("桑拿夜市") [OmniLight #1 of 3 neons]
 	_add_neon_sign("res://assets/textures/neon_sauna.png",
 		Vector3(-0.2, 4.2, -26.8), Vector2(1.45, 2.9), 0.0,
-		Color(1.0, 0.14, 0.68), 3.6, 13.5, true, true, Vector3.ZERO)
+		Color(1.0, 0.14, 0.68), 3.8, 15.0, true, true, Vector3.ZERO)
 
-	# Segment 2 side alley neon signs
+	# Segment 2 side alley neon signs (pure emissive glow, 0 extra OmniLights)
 	_add_neon_sign("res://assets/textures/neon_club.png",
 		Vector3(10.2, 4.5, -21.9), Vector2(1.35, 2.7), -90.0,
-		Color(0.82, 0.28, 1.0), 3.6, 12.5, false, true, Vector3(1, 0, 0))
+		Color(0.82, 0.28, 1.0), 3.6, 12.5, false, false, Vector3(1, 0, 0))
 	_add_neon_sign("res://assets/textures/neon_cafe.png",
 		Vector3(17.5, 4.4, -26.1), Vector2(1.25, 2.5), -90.0,
 		Color(0.05, 0.85, 1.0), 3.0, 10.0, false, false, Vector3(-1, 0, 0))
 
-	# Dead-end Quarantine Warning Banner ("封鎖疫區")
+	# Segment 2->3 corner hero Wet Market Neon ("旺角大排檔") [OmniLight #2 of 3 neons]
+	_add_neon_sign("res://assets/textures/neon_market.png",
+		Vector3(24.0, 4.9, -24.1), Vector2(3.6, 2.2), -90.0,
+		Color(1.0, 0.70, 0.24), 4.0, 16.5, false, true, Vector3.ZERO)
+
+	# Segment 3 Kowloon Wet Market decorative hanging neon signs (0 extra OmniLights)
+	_add_neon_sign("res://assets/textures/neon_mahjong.png",
+		Vector3(23.85, 5.2, -33.5), Vector2(1.35, 2.7), 0.0,
+		Color(0.2, 1.0, 0.52), 2.8, 10.0, false, false, Vector3(-1, 0, 0))
+	_add_neon_sign("res://assets/textures/neon_pawn.png",
+		Vector3(28.15, 5.0, -44.0), Vector2(1.35, 2.7), 0.0,
+		Color(1.0, 0.22, 0.30), 3.0, 10.0, false, false, Vector3(1, 0, 0))
+
+	# Segment 3 Dead-end Quarantine Warning Banner ("封鎖疫區") [OmniLight #3 of 3 neons]
 	_add_neon_sign("res://assets/textures/neon_danger.png",
-		Vector3(26.7, 4.6, -24.1), Vector2(4.2, 1.5), -90.0,
-		Color(1.0, 0.16, 0.14), 4.2, 14.0, false, true, Vector3.ZERO)
+		Vector3(26.0, 4.8, -56.0), Vector2(4.2, 1.5), 0.0,
+		Color(1.0, 0.16, 0.14), 4.4, 18.0, false, true, Vector3.ZERO)
 
 
 func _add_textured_ac_unit(pos: Vector3, rot_y_deg: float, ac_mat: Material, bracket_mat: Material) -> void:
@@ -524,6 +663,7 @@ func _add_textured_ac_unit(pos: Vector3, rot_y_deg: float, ac_mat: Material, bra
 
 func _build_alley_props() -> void:
 	var ac_mat := _make_ac_material()
+	var dumpster_mat := _make_dumpster_material()
 
 	var bracket_mat := StandardMaterial3D.new()
 	bracket_mat.albedo_color = Color(0.16, 0.17, 0.19)
@@ -534,20 +674,18 @@ func _build_alley_props() -> void:
 	bamboo_mat.albedo_color = Color(0.36, 0.40, 0.24)
 	bamboo_mat.roughness = 0.72
 
-	var dumpster_mat := StandardMaterial3D.new()
-	dumpster_mat.albedo_color = Color(0.10, 0.20, 0.14)
-	dumpster_mat.roughness = 0.46
-	dumpster_mat.metallic = 0.52
-
-	# Detailed textured HK AC condenser units (NO MORE GREY BOXES!)
+	# Detailed textured HK AC condenser units across all 3 segments
 	for z_ac in [-4.5, -10.5, -16.5, -22.0]:
-		_add_textured_ac_unit(Vector3(-3.02, 3.75, z_ac), 90.0, ac_mat, bracket_mat)
-		_add_textured_ac_unit(Vector3(3.02, 4.10, z_ac + 1.5), -90.0, ac_mat, bracket_mat)
-	for x_ac in [6.8, 13.5, 20.0]:
-		_add_textured_ac_unit(Vector3(x_ac, 3.85, -27.1), 0.0, ac_mat, bracket_mat)
-		_add_textured_ac_unit(Vector3(x_ac + 1.4, 3.65, -20.8), 180.0, ac_mat, bracket_mat)
+		_add_textured_ac_unit(Vector3(-3.02, 3.75, float(z_ac)), 90.0, ac_mat, bracket_mat)
+		_add_textured_ac_unit(Vector3(3.02, 4.10, float(z_ac) + 1.5), -90.0, ac_mat, bracket_mat)
+	for x_ac in [6.8, 13.5, 19.6]:
+		_add_textured_ac_unit(Vector3(float(x_ac), 3.85, -27.1), 0.0, ac_mat, bracket_mat)
+		_add_textured_ac_unit(Vector3(float(x_ac) + 1.4, 3.65, -20.8), 180.0, ac_mat, bracket_mat)
+	for z_ac3 in [-31.0, -39.0, -47.0, -53.0]:
+		_add_textured_ac_unit(Vector3(22.78, 4.95, float(z_ac3)), 90.0, ac_mat, bracket_mat)
+		_add_textured_ac_unit(Vector3(29.22, 5.15, float(z_ac3) + 1.8), -90.0, ac_mat, bracket_mat)
 
-	# Bamboo scaffolding cluster at the corner Tong Lau
+	# Bamboo scaffolding cluster #1: Seg 1->2 corner Tong Lau
 	for i in range(5):
 		var pole := MeshInstance3D.new()
 		var cm := CylinderMesh.new()
@@ -567,24 +705,112 @@ func _build_alley_props() -> void:
 		bar.mesh = cm
 		bar.material_override = bamboo_mat
 		bar.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-		bar.position = Vector3(-2.96, y_bar, -23.1)
+		bar.position = Vector3(-2.96, float(y_bar), -23.1)
 		add_child(bar)
 
-	# Dumpsters with lids along alley kerbs
+	# Bamboo scaffolding cluster #2: Seg 3 Kowloon Wet Market East wall
+	for i in range(5):
+		var pole3 := MeshInstance3D.new()
+		var cm3 := CylinderMesh.new()
+		cm3.top_radius = 0.045
+		cm3.bottom_radius = 0.05
+		cm3.height = 9.0
+		pole3.mesh = cm3
+		pole3.material_override = bamboo_mat
+		pole3.position = Vector3(29.24, 4.5, -33.2 - i * 1.2)
+		add_child(pole3)
+	for y_bar3 in [3.2, 5.2, 7.2]:
+		var bar3 := MeshInstance3D.new()
+		var cm3b := CylinderMesh.new()
+		cm3b.top_radius = 0.04
+		cm3b.bottom_radius = 0.04
+		cm3b.height = 5.6
+		bar3.mesh = cm3b
+		bar3.material_override = bamboo_mat
+		bar3.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+		bar3.position = Vector3(29.16, float(y_bar3), -35.6)
+		add_child(bar3)
+
+	# FEHD 食環署 Textured Weathered Green Steel Dumpsters along all 3 segments
 	for dspec in [
 		{"pos": Vector3(2.45, 0.52, -14.8), "size": Vector3(1.05, 1.04, 1.8), "rot": 4.0},
 		{"pos": Vector3(6.8, 0.52, -26.4), "size": Vector3(1.8, 1.04, 1.05), "rot": -5.0},
 		{"pos": Vector3(18.5, 0.50, -21.6), "size": Vector3(1.45, 1.0, 1.0), "rot": 7.0},
+		{"pos": Vector3(23.38, 0.52, -32.6), "size": Vector3(1.05, 1.04, 1.8), "rot": 3.0},
+		{"pos": Vector3(28.62, 0.52, -42.4), "size": Vector3(1.05, 1.04, 1.8), "rot": -4.0},
+		{"pos": Vector3(23.42, 0.50, -49.2), "size": Vector3(1.05, 1.0, 1.65), "rot": 6.0},
 	]:
-		_add_box(dspec["size"], dspec["pos"], dumpster_mat, dspec["rot"])
-		var lid_sz: Vector3 = dspec["size"]
-		_add_box(Vector3(lid_sz.x + 0.06, 0.10, lid_sz.z + 0.06), dspec["pos"] + Vector3(0.0, lid_sz.y * 0.5 + 0.05, 0.0), bracket_mat, dspec["rot"])
+		var dpos: Vector3 = dspec["pos"] as Vector3
+		var dsz: Vector3 = dspec["size"] as Vector3
+		var drot: float = float(dspec["rot"])
+		_add_box(dsz, dpos, dumpster_mat, drot)
+		_add_box(Vector3(dsz.x + 0.06, 0.10, dsz.z + 0.06), dpos + Vector3(0.0, dsz.y * 0.5 + 0.05, 0.0), bracket_mat, drot)
 
-	# Overhead cables & utility pipes
+	# Seg 3 Dai Pai Dong red & blue canvas market canopies lining both kerbs (leaving center lane clear!)
+	var canopy_red := StandardMaterial3D.new()
+	canopy_red.albedo_color = Color(0.76, 0.14, 0.12)
+	canopy_red.roughness = 0.78
+	var canopy_blue := StandardMaterial3D.new()
+	canopy_blue.albedo_color = Color(0.10, 0.34, 0.72)
+	canopy_blue.roughness = 0.78
+
+	var canopies: Array[Dictionary] = [
+		{"x": 23.35, "z": -30.5, "tilt": -12.0, "mat": canopy_red},
+		{"x": 28.65, "z": -31.5, "tilt": 12.0, "mat": canopy_blue},
+		{"x": 23.35, "z": -43.5, "tilt": -12.0, "mat": canopy_blue},
+		{"x": 28.65, "z": -47.5, "tilt": 12.0, "mat": canopy_red},
+	]
+	for cap in canopies:
+		var cx: float = float(cap["x"])
+		var cz: float = float(cap["z"])
+		var ctilt: float = float(cap["tilt"])
+		var cmat: Material = cap["mat"] as Material
+		var awning := MeshInstance3D.new()
+		var am := BoxMesh.new()
+		am.size = Vector3(1.65, 0.06, 3.8)
+		awning.mesh = am
+		awning.material_override = cmat
+		awning.position = Vector3(cx, 3.18, cz)
+		awning.rotation_degrees = Vector3(0.0, 0.0, ctilt)
+		add_child(awning)
+		# Thin outer support poles
+		var pole_x: float = cx + (0.72 if cx < 26.0 else -0.72)
+		for dz in [-1.65, 1.65]:
+			_add_box(Vector3(0.06, 3.0, 0.06), Vector3(pole_x, 1.5, cz + float(dz)), bracket_mat)
+
+	# Seg 3 Overhead string of warm glowing market bulbs (unshaded low-poly spheres, 0 OmniLights!)
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bulb_mat.albedo_color = Color(1.0, 0.90, 0.58)
+	bulb_mat.emission_enabled = true
+	bulb_mat.emission = Color(1.0, 0.78, 0.32)
+	bulb_mat.emission_energy_multiplier = 3.2
+	var bulb_mesh := SphereMesh.new()
+	bulb_mesh.radius = 0.075
+	bulb_mesh.height = 0.15
+	bulb_mesh.radial_segments = 8
+	bulb_mesh.rings = 4
+
+	for z_str in [-29.0, -34.5, -40.0, -45.5, -51.0]:
+		var zs: float = float(z_str)
+		_add_box(Vector3(7.0, 0.035, 0.035), Vector3(26.0, 4.72, zs), bracket_mat)
+		for bx in [23.8, 24.9, 26.0, 27.1, 28.2]:
+			var bx_f: float = float(bx)
+			var sag: float = (1.0 - absf(bx_f - 26.0) / 3.5) * 0.24
+			var bulb := MeshInstance3D.new()
+			bulb.mesh = bulb_mesh
+			bulb.material_override = bulb_mat
+			bulb.position = Vector3(bx_f, 4.62 - sag, zs)
+			add_child(bulb)
+
+	# Overhead cables & utility pipes across all 3 segments
 	for z_pipe in [-6.5, -13.5, -19.5]:
-		_add_box(Vector3(6.6, 0.07, 0.07), Vector3(0.0, 6.2 + fmod(abs(z_pipe), 1.2), z_pipe), bracket_mat)
-	for x_pipe in [8.0, 15.0, 21.5]:
-		_add_box(Vector3(0.07, 0.07, 6.6), Vector3(x_pipe, 6.1, -24.0), bracket_mat)
+		var zp: float = float(z_pipe)
+		_add_box(Vector3(6.6, 0.07, 0.07), Vector3(0.0, 6.2 + fmod(absf(zp), 1.2), zp), bracket_mat)
+	for x_pipe in [8.0, 15.0, 20.8]:
+		_add_box(Vector3(0.07, 0.07, 6.6), Vector3(float(x_pipe), 6.1, -24.0), bracket_mat)
+	for z_pipe3 in [-32.0, -42.0, -52.0]:
+		_add_box(Vector3(7.0, 0.07, 0.07), Vector3(26.0, 6.4, float(z_pipe3)), bracket_mat)
 
 
 func _spawn_hk_taxi() -> void:
@@ -680,7 +906,7 @@ func _build_interactive_lpg_tank() -> void:
 
 func _build_hostage_prop() -> void:
 	hostage_root = Node3D.new()
-	hostage_root.position = Vector3(13.2, 0.0, -25.8)
+	hostage_root.position = Vector3(16.2, 0.0, -25.8)
 	hostage_root.visible = false
 	add_child(hostage_root)
 

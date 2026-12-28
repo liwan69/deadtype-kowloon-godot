@@ -58,17 +58,22 @@ func _build_rail_path() -> void:
 	var curve := Curve3D.new()
 	curve.bake_interval = 0.25
 
-	# Segment 1: Walking down the narrow neon Mong Kok alley
+	# Segment 1: Walking north down the narrow neon Mong Kok alley
 	curve.add_point(Vector3(0.0, 1.62, 2.4), Vector3.ZERO, Vector3(0.0, 0.0, -2.5))
-	curve.add_point(Vector3(0.25, 1.62, -5.5), Vector3(0.0, 0.0, 2.5), Vector3(0.0, 0.0, -3.0))
-	# Passing the crashed HK Red Taxi on the left
-	curve.add_point(Vector3(0.55, 1.62, -13.5), Vector3(0.0, 0.0, 3.0), Vector3(0.0, 0.0, -3.5))
-	# Approaching and sweeping smoothly around the 90-degree right corner!
-	curve.add_point(Vector3(0.1, 1.62, -21.8), Vector3(0.0, 0.0, 2.4), Vector3(0.0, 0.0, -2.2))
-	curve.add_point(Vector3(3.4, 1.62, -24.1), Vector3(-2.4, 0.0, 0.0), Vector3(2.8, 0.0, 0.0))
-	# Segment 2: Pushing into the dead-end quarantine side alley
-	curve.add_point(Vector3(10.8, 1.62, -24.1), Vector3(-2.5, 0.0, 0.0), Vector3(2.5, 0.0, 0.0))
-	curve.add_point(Vector3(16.6, 1.62, -24.1), Vector3(-2.0, 0.0, 0.0), Vector3.ZERO)
+	curve.add_point(Vector3(0.25, 1.62, -6.5), Vector3(0.0, 0.0, 2.5), Vector3(0.0, 0.0, -3.0))
+	# Passing the crashed HK Red Taxi & 金龍冰室 hero storefront
+	curve.add_point(Vector3(0.50, 1.62, -15.0), Vector3(0.0, 0.0, 3.0), Vector3(0.0, 0.0, -2.8))
+	# Sweeping smoothly around the 90-degree RIGHT corner into Segment 2!
+	curve.add_point(Vector3(0.10, 1.62, -21.8), Vector3(0.0, 0.0, 2.2), Vector3(0.0, 0.0, -1.9))
+	curve.add_point(Vector3(3.5, 1.62, -24.1), Vector3(-2.0, 0.0, 0.0), Vector3(2.8, 0.0, 0.0))
+	# Segment 2: Pushing east through the side alley toward 旺角大排檔
+	curve.add_point(Vector3(12.5, 1.62, -24.1), Vector3(-3.0, 0.0, 0.0), Vector3(3.0, 0.0, 0.0))
+	# Sweeping smoothly around the 90-degree LEFT corner into Segment 3 (九龍街市暴雨廣場)!
+	curve.add_point(Vector3(22.6, 1.62, -24.1), Vector3(-2.6, 0.0, 0.0), Vector3(2.0, 0.0, 0.0))
+	curve.add_point(Vector3(26.0, 1.62, -27.6), Vector3(0.0, 0.0, 2.0), Vector3(0.0, 0.0, -2.8))
+	# Segment 3: Pushing north into the Kowloon Wet Market Quarantine Courtyard!
+	curve.add_point(Vector3(26.0, 1.62, -37.2), Vector3(0.0, 0.0, 3.0), Vector3(0.0, 0.0, -3.0))
+	curve.add_point(Vector3(26.0, 1.62, -46.5), Vector3(0.0, 0.0, 2.5), Vector3.ZERO)
 
 	path.curve = curve
 	add_child(path)
@@ -530,9 +535,9 @@ func _update_camera_look(delta: float) -> void:
 	var look_ahead_dist := minf(_total_length, follow.progress + 4.2)
 	var rail_look := path.curve.sample_baked(look_ahead_dist)
 	rail_look.y = 1.48
-	# At the final dead-end beat, look down the corridor toward x = 25
+	# At the final Segment 3 dead-end beat, look north down the Wet Market Courtyard toward Z = -56.0
 	if follow.progress > _total_length - 2.0:
-		rail_look = Vector3(25.0, 1.45, -24.1)
+		rail_look = Vector3(26.0, 1.45, -56.0)
 
 	var desired_look := rail_look
 	if _has_focus:
