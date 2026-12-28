@@ -1,12 +1,13 @@
 extends Node3D
 class_name Main
 
-## Expanded 5-Beat Mong Kok Neon Rainy Alley 3D Arcade Stage:
-## - Beat 1: Alley Entrance past HK Red Taxi (warm-up 2 walkers)
-## - Beat 2: Mid-Alley Ambush + Interactive Explosive LPG Gas Tank ("BOOM" clears all!)
-## - Beat 3: Automatic 90-degree corner sweep under flickering pink "桑拿夜市" neon
-## - Beat 4: Hostage Rescue Crisis (save crouching HK citizen within 10s -> +1 HP & +500!)
-## - Beat 5: Quarantine Dead-End Showdown -> 2 Guards + 3-Phase Red-Eyed Alpha Boss!
+## v4.0 Sprint A — Complete Mong Kok Neon Rainy Alley Arcade Experience:
+## - 4 distinct HK zombie archetypes (walker, bloody butcher w/ cleaver, triad sprinter, glowing red-eyed alpha boss)
+## - Spinning 3D Butcher Cleaver mid-air interception ("CUT"/"CHOP"/"DUCK")
+## - HK-870 1-Tap Shotgun Blast (3 shells + 1 refill per beat)
+## - HK-AMS Cantonese Tactical Radio briefings at every beat
+## - Dual Word Dictionary Mode (English Arcade vs Hong Kong Cantonese Jyutping with meanings!)
+## - Combo x15 Bullet-Time slow-motion advantage!
 
 enum State { TITLE, ADVANCING, COMBAT, ENDED }
 
@@ -19,15 +20,20 @@ var dynamic_root: Node3D
 var _state: State = State.TITLE
 var _beat_index: int = 0
 var _active_zombies: Array[Zombie3D] = []
+var _active_projectiles: Array[Projectile3D] = []
 var _locked_zombie: Zombie3D = null
+var _locked_proj: Projectile3D = null
 
-# Interactive LPG Gas Tank ("BOOM") state in Beat 2
+var _use_cantonese_dict: bool = false
+var _shotgun_shells: int = 3
+const MAX_SHELLS := 5
+var _bullet_time_ttl: float = 0.0
+
 var _lpg_available: bool = false
 var _lpg_locked: bool = false
 var _lpg_word: String = "BOOM"
 var _lpg_typed: int = 0
 
-# Hostage Rescue Event state in Beat 4
 var _hostage_active: bool = false
 var _hostage_timer: float = 0.0
 var _hostage_saved: bool = false
@@ -39,69 +45,89 @@ var _combo: int = 0
 var _max_combo: int = 0
 var _hits: int = 0
 var _misses: int = 0
+var _parries: int = 0
 var _elapsed: float = 0.0
 var _slowmo_timer: float = 0.0
+
+const CLEAVER_WORDS_EN := [
+	{"w": "CUT", "h": "截擊"},
+	{"w": "DUCK", "h": "閃避"},
+	{"w": "CHOP", "h": "斬飛"},
+	{"w": "STOP", "h": "攔截"},
+]
+
+const CLEAVER_WORDS_HK := [
+	{"w": "DOU", "h": "刀"},
+	{"w": "ZAM", "h": "斬"},
+	{"w": "DING", "h": "頂住"},
+	{"w": "SHIM", "h": "閃"},
+]
 
 const BEATS := [
 	{
 		"name": "BEAT 1/5 旺角霓虹巷口",
-		"banner": "進入旺角後巷 — 警戒！",
+		"radio_speaker": "陳Sir • HK-AMS 總部",
+		"radio_line": "阿傑，砵蘭街後巷已經封鎖，前面紅的士仲閃緊死火燈，小心有喪屍衝出！",
 		"rail_ratio": 0.16,
 		"speed": 3.5,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(0.85, 0.0, -14.2), "words": ["NEON"], "name": "旺角喪屍", "speed": 1.10, "height": 1.82, "alpha": false},
-			{"pos": Vector3(-0.75, 0.0, -17.4), "words": ["TAXI"], "name": "的士屍客", "speed": 1.02, "height": 1.84, "alpha": false},
+			{"pos": Vector3(0.85, 0.0, -14.2), "en": ["NEON"], "hk": ["MONGKOK"], "hk_h": ["旺角"], "name": "旺角喪屍", "speed": 1.08, "height": 1.82, "variant": "walker"},
+			{"pos": Vector3(-0.75, 0.0, -17.4), "en": ["TAXI"], "hk": ["DIKSI"], "hk_h": ["的士"], "name": "古惑仔狂屍", "speed": 1.15, "height": 1.84, "variant": "triad"},
 		],
 	},
 	{
-		"name": "BEAT 2/5 冷巷垃圾房伏擊",
-		"banner": "發現紅石油氣罐 — 打 BOOM 可引爆秒殺！",
+		"name": "BEAT 2/5 街市豬肉佬伏擊",
+		"radio_speaker": "阿玲 • 情報支援",
+		"radio_line": "垃圾房有血染豬肉佬屍變，留意佢會掟菜刀！旁邊紅石油氣罐打 BOOM 可以一嘢炸晒！",
 		"rail_ratio": 0.36,
 		"speed": 3.6,
 		"lpg": true,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(-0.6, 0.0, -21.2), "words": ["SHADOW"], "name": "冷巷狂屍", "speed": 1.25, "height": 1.84, "alpha": false},
-			{"pos": Vector3(0.95, 0.0, -23.0), "words": ["CLAW"], "name": "垃圾房喪屍", "speed": 1.32, "height": 1.80, "alpha": false},
+			{"pos": Vector3(-0.55, 0.0, -21.2), "en": ["BUTCHER"], "hk": ["SIUYUK"], "hk_h": ["燒肉佬"], "name": "血染豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher"},
+			{"pos": Vector3(0.95, 0.0, -23.0), "en": ["CLAW"], "hk": ["DIMSUM"], "hk_h": ["點心"], "name": "冷巷喪屍", "speed": 1.24, "height": 1.80, "variant": "walker"},
 		],
 	},
 	{
 		"name": "BEAT 3/5 90° 桑拿夜市轉角",
-		"banner": "90° 右轉角 — 喪屍撲出！",
+		"radio_speaker": "陳Sir • HK-AMS 總部",
+		"radio_line": "轉右入桑拿夜市暗巷！前面招牌閃得好勁，古惑仔同豬肉佬一齊衝埋嚟，準備格擋飛刀！",
 		"rail_ratio": 0.68,
 		"speed": 4.0,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(12.2, 0.0, -23.0), "words": ["ALLEY"], "name": "疾走喪屍", "speed": 1.48, "height": 1.78, "alpha": false},
-			{"pos": Vector3(15.6, 0.0, -25.1), "words": ["FLASH"], "name": "夜巷遊魂", "speed": 1.22, "height": 1.85, "alpha": false},
+			{"pos": Vector3(12.2, 0.0, -23.0), "en": ["ALLEY"], "hk": ["YUMCHA"], "hk_h": ["飲茶"], "name": "旺角古惑仔", "speed": 1.44, "height": 1.80, "variant": "triad"},
+			{"pos": Vector3(15.6, 0.0, -25.1), "en": ["CLEAVER"], "hk": ["CHA"], "hk_h": ["茶記"], "name": "夜巷豬肉佬", "speed": 1.12, "height": 1.92, "variant": "butcher"},
 		],
 	},
 	{
 		"name": "BEAT 4/5 人質危機事件",
-		"banner": "⚠ 人質危機：10 秒內清場救出市民！",
+		"radio_speaker": "阿玲 • 情報支援",
+		"radio_line": "聽到市民叫救命！佢匿咗喺垃圾桶後面，得返 10 秒，快啲清晒兩隻古惑仔喪屍救人！",
 		"rail_ratio": 0.80,
 		"speed": 3.8,
 		"lpg": false,
 		"hostage": true,
 		"spawns": [
-			{"pos": Vector3(16.8, 0.0, -24.8), "words": ["RESCUE"], "name": "追擊狂屍", "speed": 1.30, "height": 1.84, "alpha": false},
-			{"pos": Vector3(19.2, 0.0, -23.2), "words": ["SAVIOR"], "name": "暗巷腐屍", "speed": 1.20, "height": 1.82, "alpha": false},
+			{"pos": Vector3(16.8, 0.0, -24.8), "en": ["RESCUE"], "hk": ["GAUMENG"], "hk_h": ["救命"], "name": "追擊古惑仔", "speed": 1.28, "height": 1.84, "variant": "triad"},
+			{"pos": Vector3(19.2, 0.0, -23.2), "en": ["SAVIOR"], "hk": ["HOUYAU"], "hk_h": ["好有型"], "name": "暗巷腐屍", "speed": 1.18, "height": 1.82, "variant": "walker"},
 		],
 	},
 	{
 		"name": "BEAT 5/5 封鎖疫區屍王決戰",
-		"banner": "⚠ 紅眼屍王現身 — 連破 3 階段弱點！",
+		"radio_speaker": "陳Sir • HK-AMS 總部",
+		"radio_line": "死巷盡頭！係『紅眼九龍屍王』！佢有 3 層弱點兼會掟大斬刀，危機時即撳散彈頂住！",
 		"rail_ratio": 0.96,
 		"speed": 3.6,
 		"lpg": false,
 		"hostage": false,
 		"spawns": [
-			{"pos": Vector3(23.5, 0.0, -22.7), "words": ["BLOOD"], "name": "疫區喪屍", "speed": 1.22, "height": 1.82, "alpha": false},
-			{"pos": Vector3(24.3, 0.0, -25.4), "words": ["RAIN"], "name": "雨夜腐屍", "speed": 1.26, "height": 1.80, "alpha": false},
-			{"pos": Vector3(25.6, 0.0, -24.1), "words": ["KOWLOON", "DEADTYPE", "NIGHTMARE"], "name": "紅眼屍王", "speed": 0.92, "height": 2.15, "alpha": true},
+			{"pos": Vector3(23.4, 0.0, -22.7), "en": ["BLOOD"], "hk": ["SHINGZAI"], "hk_h": ["城寨"], "name": "疫區喪屍", "speed": 1.18, "height": 1.82, "variant": "walker"},
+			{"pos": Vector3(24.2, 0.0, -25.4), "en": ["RAIN"], "hk": ["DAAP"], "hk_h": ["大押"], "name": "血染豬肉佬", "speed": 1.14, "height": 1.90, "variant": "butcher"},
+			{"pos": Vector3(25.6, 0.0, -24.1), "en": ["KOWLOON", "DEADTYPE", "NIGHTMARE"], "hk": ["GAULUNG", "SIWONG", "HONGKONG"], "hk_h": ["九龍", "屍王", "香港"], "name": "紅眼九龍屍王", "speed": 0.88, "height": 2.18, "variant": "alpha"},
 		],
 	},
 ]
@@ -126,6 +152,8 @@ func _ready() -> void:
 	hud.start_requested.connect(_start_slice)
 	hud.restart_requested.connect(_start_slice)
 	hud.letter_pressed.connect(_on_letter_pressed)
+	hud.shotgun_pressed.connect(_on_shotgun_pressed)
+	hud.dict_mode_toggled.connect(func(use_hk: bool): _use_cantonese_dict = use_hk)
 
 
 func _on_lightning() -> void:
@@ -139,12 +167,16 @@ func _clear_dynamic() -> void:
 		if is_instance_valid(node):
 			node.queue_free()
 	_active_zombies.clear()
+	_active_projectiles.clear()
 	_locked_zombie = null
+	_locked_proj = null
 	_lpg_available = false
 	_lpg_locked = false
 	_lpg_typed = 0
 	_hostage_active = false
 	_hostage_timer = 0.0
+	_bullet_time_ttl = 0.0
+	hud.set_bullet_time_visual(false)
 	hud.set_event_hint("")
 
 
@@ -155,11 +187,13 @@ func _start_slice() -> void:
 	alley.reset_interactive_props()
 
 	_hp = MAX_HP
+	_shotgun_shells = 3
 	_score = 0
 	_combo = 0
 	_max_combo = 0
 	_hits = 0
 	_misses = 0
+	_parries = 0
 	_elapsed = 0.0
 	_beat_index = 0
 	_hostage_saved = false
@@ -175,6 +209,9 @@ func _begin_beat(idx: int) -> void:
 		return
 
 	_beat_index = idx
+	if idx > 0:
+		_shotgun_shells = mini(MAX_SHELLS, _shotgun_shells + 1)
+
 	var beat: Dictionary = BEATS[idx]
 	_state = State.ADVANCING
 	_lpg_available = false
@@ -185,7 +222,9 @@ func _begin_beat(idx: int) -> void:
 	hud.set_event_hint("")
 	rig.clear_focus_target()
 	rig.advance_to_ratio(beat["rail_ratio"], beat["speed"])
-	hud.show_banner(beat["banner"], 2.2, Color(0.25, 0.94, 1.0))
+
+	audio.play_sfx("radio", -3.5, 0.02)
+	hud.show_radio(beat["radio_speaker"], beat["radio_line"], 4.6)
 
 
 func _spawn_beat_zombies(idx: int) -> void:
@@ -202,30 +241,95 @@ func _spawn_beat_zombies(idx: int) -> void:
 	var spawns: Array = beat["spawns"]
 	for spec in spawns:
 		var z := Zombie3D.new()
-		z.setup(spec["words"], spec["name"], spec["speed"], spec["height"], spec["alpha"])
+		var w_list: Array = spec["hk"] if _use_cantonese_dict else spec["en"]
+		var h_list: Array = spec["hk_h"] if _use_cantonese_dict else []
+		z.setup(w_list, spec["name"], spec["speed"], spec["height"], spec["variant"], h_list)
 		dynamic_root.add_child(z)
 		z.global_position = spec["pos"]
 		z.set_player_position(rig.get_player_world_position())
 		z.reached_player.connect(_on_zombie_attack)
 		z.phase_broken.connect(_on_boss_phase_broken)
+		z.threw_cleaver.connect(_on_zombie_threw_cleaver)
 		z.died.connect(_on_zombie_died)
 		_active_zombies.append(z)
 
 	audio.play_sfx("groan", -3.0, 0.15)
-	_select_nearest_zombie()
+	_select_priority_target()
 	_state = State.COMBAT
 
 
-func _select_nearest_zombie() -> void:
-	if _lpg_locked:
-		for z in _active_zombies:
-			if is_instance_valid(z):
-				z.set_locked(false)
+func _on_zombie_threw_cleaver(_z: Zombie3D, origin_pos: Vector3) -> void:
+	if _state != State.COMBAT or _active_projectiles.size() >= 1:
 		return
+	var pool: Array = CLEAVER_WORDS_HK if _use_cantonese_dict else CLEAVER_WORDS_EN
+	var pick: Dictionary = pool[randi() % pool.size()]
+	var p := Projectile3D.new()
+	var target_cam := rig.get_player_world_position() + Vector3(0.0, -0.08, 0.0)
+	var flight_time := 4.4 if _bullet_time_ttl > 0.0 else 3.7
+	p.setup(origin_pos, target_cam, pick["w"], pick["h"], flight_time)
+	dynamic_root.add_child(p)
+	p.intercepted.connect(_on_cleaver_intercepted)
+	p.hit_player.connect(_on_cleaver_hit_player)
+	_active_projectiles.append(p)
+	audio.play_sfx("cleaver_throw", -1.0, 0.06)
+	hud.show_banner("⚠ 豬肉佬掟菜刀！快打 %s 格擋！" % pick["w"], 1.7, Color(1.0, 0.32, 0.22))
+
+	# Auto-lock incoming cleaver if player isn't mid-word on a zombie!
+	if not _lpg_locked and (_locked_zombie == null or not is_instance_valid(_locked_zombie) or _locked_zombie.typed_count == 0):
+		if _locked_zombie and is_instance_valid(_locked_zombie):
+			_locked_zombie.set_locked(false)
+		_locked_proj = p
+
+
+func _on_cleaver_intercepted(p: Projectile3D) -> void:
+	_active_projectiles.erase(p)
+	if _locked_proj == p:
+		_locked_proj = null
+	_parries += 1
+	_score += 200
+	audio.play_sfx("cleaver_parry", 0.5, 0.05)
+	rig.add_shake(0.28)
+	hud.show_banner("★ 空中截擊飛刀成功！+200", 1.2, Color(1.0, 0.88, 0.22))
+	_select_priority_target()
+
+
+func _on_cleaver_hit_player(p: Projectile3D) -> void:
+	_active_projectiles.erase(p)
+	if _locked_proj == p:
+		_locked_proj = null
+	if _state != State.COMBAT:
+		return
+	_hp = maxi(0, _hp - 1)
+	_combo = 0
+	audio.play_sfx("hurt", 0.5, 0.06)
+	hud.flash_hurt()
+	rig.add_shake(0.70)
+	hud.show_banner("中刀受傷！-1 ♥", 1.1, Color(1.0, 0.22, 0.25))
+	if _hp <= 0:
+		_finish_slice(false)
+	else:
+		_select_priority_target()
+
+
+func _select_priority_target() -> void:
+	if _lpg_locked and _lpg_available:
+		return
+	if _locked_proj and is_instance_valid(_locked_proj) and not _locked_proj.is_done:
+		return
+	_locked_proj = null
 
 	if _locked_zombie and is_instance_valid(_locked_zombie) and not _locked_zombie.is_dead:
 		_locked_zombie.set_locked(true)
 		return
+
+	# Prefer active incoming cleaver if no zombie is mid-typed
+	for p in _active_projectiles:
+		if is_instance_valid(p) and not p.is_done:
+			_locked_proj = p
+			for z in _active_zombies:
+				if is_instance_valid(z):
+					z.set_locked(false)
+			return
 
 	var best: Zombie3D = null
 	var best_dist := 9999.0
@@ -243,13 +347,51 @@ func _select_nearest_zombie() -> void:
 	_locked_zombie = best
 
 
+func _check_bullet_time_trigger() -> void:
+	if _combo > 0 and _combo % 15 == 0:
+		_bullet_time_ttl = 4.5
+		hud.set_bullet_time_visual(true)
+		hud.show_banner("★ 15 連擊子彈時間！喪屍減速！", 1.8, Color(0.22, 0.94, 1.0))
+
+
+func _on_shotgun_pressed() -> void:
+	if _state != State.COMBAT or _shotgun_shells <= 0:
+		audio.play_sfx("wrong", -2.0, 0.04)
+		return
+
+	_shotgun_shells -= 1
+	audio.play_sfx("shotgun", 1.0, 0.04)
+
+	# 1. Destroy ALL incoming spinning cleavers in mid-air!
+	var projs := _active_projectiles.duplicate()
+	for p in projs:
+		if is_instance_valid(p) and not p.is_done:
+			p.force_destroy()
+
+	# 2. Blast primary locked zombie (instantly completes its full word/phase!) & knock back all others!
+	_select_priority_target()
+	var aim_pos := rig.get_player_world_position() + Vector3(0.0, 0.0, -6.0)
+	if _locked_zombie and is_instance_valid(_locked_zombie) and not _locked_zombie.is_dead:
+		aim_pos = _locked_zombie.get_hit_world_position()
+	rig.fire_shotgun_blast(aim_pos)
+
+	var primary := _locked_zombie
+	var targets := _active_zombies.duplicate()
+	for z in targets:
+		if is_instance_valid(z) and not z.is_dead:
+			var killed := z.apply_shotgun_blast(z == primary)
+			if killed:
+				_score += 350 if z.is_alpha else 180
+	hud.show_banner("HK-870 散彈轟擊！全場震退！", 1.2, Color(1.0, 0.65, 0.16))
+
+
 func _on_letter_pressed(ch: String) -> void:
 	if _state != State.COMBAT:
 		return
 
 	var key := ch.to_upper()
 
-	# 1. If currently locked onto LPG Gas Tank ("BOOM")
+	# 1. Locked onto LPG Gas Tank
 	if _lpg_locked and _lpg_available:
 		if _lpg_word.substr(_lpg_typed, 1) == key:
 			_handle_lpg_hit()
@@ -258,57 +400,92 @@ func _on_letter_pressed(ch: String) -> void:
 			_register_miss()
 			return
 
-	_select_nearest_zombie()
-	if _locked_zombie == null:
-		return
-
-	# 2. Check locked zombie first; if 0 letters typed, allow instant lock switch to LPG ("B") or another zombie!
-	var target := _locked_zombie
-	if target.get_next_letter() != key:
-		if target.typed_count == 0:
-			# Priority check: switch to Explosive LPG Gas Tank ("BOOM")!
-			if _lpg_available and _lpg_word.substr(0, 1) == key:
-				_lpg_locked = true
-				_lpg_typed = 0
-				_locked_zombie.set_locked(false)
-				_handle_lpg_hit()
-				return
-
-			var switched: Zombie3D = null
-			for z in _active_zombies:
-				if is_instance_valid(z) and not z.is_dead and z.get_next_letter() == key:
-					switched = z
-					break
-			if switched != null:
-				_locked_zombie.set_locked(false)
-				_locked_zombie = switched
-				_locked_zombie.set_locked(true)
-				target = switched
-			else:
-				_register_miss()
-				return
-		else:
+	# 2. Locked onto incoming Spinning Cleaver
+	if _locked_proj and is_instance_valid(_locked_proj) and not _locked_proj.is_done:
+		if _locked_proj.get_next_letter() == key:
+			_hits += 1
+			_combo += 1
+			_max_combo = maxi(_max_combo, _combo)
+			_score += 70 + _combo * 10
+			_check_bullet_time_trigger()
+			rig.fire_at(_locked_proj.global_position)
+			audio.play_sfx("gunshot", -1.5, 0.07)
+			_locked_proj.apply_letter_hit()
+			return
+		elif _locked_proj.typed_count > 0:
 			_register_miss()
 			return
 
-	# 3. Valid shot on Zombie
+	_select_priority_target()
+
+	# 3. Allow lock switch when at 0 typed letters (Priority: Cleaver -> LPG -> Other Zombie)
+	var current_typed := 0
+	if _locked_proj and is_instance_valid(_locked_proj):
+		current_typed = _locked_proj.typed_count
+	elif _locked_zombie and is_instance_valid(_locked_zombie):
+		current_typed = _locked_zombie.typed_count
+
+	if _locked_zombie == null or _locked_zombie.get_next_letter() != key:
+		if current_typed == 0:
+			# Check incoming cleavers first
+			for p in _active_projectiles:
+				if is_instance_valid(p) and not p.is_done and p.get_next_letter() == key:
+					if _locked_zombie and is_instance_valid(_locked_zombie):
+						_locked_zombie.set_locked(false)
+					_locked_proj = p
+					_hits += 1
+					_combo += 1
+					_max_combo = maxi(_max_combo, _combo)
+					_score += 70 + _combo * 10
+					_check_bullet_time_trigger()
+					rig.fire_at(p.global_position)
+					audio.play_sfx("gunshot", -1.5, 0.07)
+					p.apply_letter_hit()
+					return
+
+			# Check LPG tank ("BOOM")
+			if _lpg_available and _lpg_word.substr(0, 1) == key:
+				_lpg_locked = true
+				_lpg_typed = 0
+				_locked_proj = null
+				if _locked_zombie and is_instance_valid(_locked_zombie):
+					_locked_zombie.set_locked(false)
+				_handle_lpg_hit()
+				return
+
+			# Check other zombies
+			for z in _active_zombies:
+				if is_instance_valid(z) and not z.is_dead and z.get_next_letter() == key:
+					if _locked_zombie and is_instance_valid(_locked_zombie):
+						_locked_zombie.set_locked(false)
+					_locked_proj = null
+					_locked_zombie = z
+					_locked_zombie.set_locked(true)
+					break
+
+	if _locked_zombie == null or not is_instance_valid(_locked_zombie) or _locked_zombie.is_dead or _locked_zombie.get_next_letter() != key:
+		_register_miss()
+		return
+
+	# 4. Valid pistol shot on locked Zombie!
 	_hits += 1
 	_combo += 1
 	_max_combo = maxi(_max_combo, _combo)
 	_score += 50 + _combo * 10
+	_check_bullet_time_trigger()
 
-	var is_final_letter := (target.typed_count + 1) >= target.word.length()
-	var aim_pos := target.get_head_world_position() if is_final_letter else target.get_hit_world_position()
+	var is_final_letter := (_locked_zombie.typed_count + 1) >= _locked_zombie.word.length()
+	var aim_pos := _locked_zombie.get_head_world_position() if is_final_letter else _locked_zombie.get_hit_world_position()
 	rig.fire_at(aim_pos)
 	audio.play_sfx("gunshot", -1.5, 0.07)
 
-	var killed := target.apply_letter_hit()
+	var killed := _locked_zombie.apply_letter_hit()
 	if killed:
-		_score += 400 if target.is_alpha else 150
+		_score += 400 if _locked_zombie.is_alpha else 150
 		audio.play_sfx("kill", 0.0, 0.05)
-		rig.add_shake(0.45 if target.is_alpha else 0.24)
-		hud.show_banner("爆頭擊殺！+%d" % (400 if target.is_alpha else 150), 0.9, Color(1.0, 0.85, 0.22))
-		if target.is_alpha:
+		rig.add_shake(0.45 if _locked_zombie.is_alpha else 0.24)
+		hud.show_banner("爆頭擊殺！+%d" % (400 if _locked_zombie.is_alpha else 150), 0.9, Color(1.0, 0.85, 0.22))
+		if _locked_zombie.is_alpha:
 			Engine.time_scale = 0.32
 			_slowmo_timer = 0.65
 	else:
@@ -336,7 +513,6 @@ func _handle_lpg_hit() -> void:
 		Engine.time_scale = 0.42
 		_slowmo_timer = 0.42
 		hud.show_banner("石油氣罐引爆！全場秒殺 +500", 1.8, Color(1.0, 0.62, 0.14))
-		# Blast every active zombie in Beat 2!
 		var victims := _active_zombies.duplicate()
 		for z in victims:
 			if is_instance_valid(z) and not z.is_dead:
@@ -374,7 +550,7 @@ func _on_zombie_attack(z: Zombie3D) -> void:
 func _on_zombie_died(z: Zombie3D) -> void:
 	if _locked_zombie == z:
 		_locked_zombie = null
-	_select_nearest_zombie()
+	_select_priority_target()
 
 	var any_alive := false
 	for item in _active_zombies:
@@ -384,10 +560,15 @@ func _on_zombie_died(z: Zombie3D) -> void:
 
 	if not any_alive and _state == State.COMBAT:
 		_active_zombies.clear()
+		# Clear any lingering projectiles safely on beat clear
+		for p in _active_projectiles:
+			if is_instance_valid(p):
+				p.queue_free()
+		_active_projectiles.clear()
+		_locked_proj = null
 		_lpg_available = false
 		_lpg_locked = false
 
-		# Hostage rescue bonus!
 		if _hostage_active and _hostage_timer > 0.0:
 			_hostage_active = false
 			_hostage_saved = true
@@ -414,12 +595,13 @@ func _on_zombie_died(z: Zombie3D) -> void:
 func _finish_slice(victory: bool) -> void:
 	Engine.time_scale = 1.0
 	_state = State.ENDED
+	hud.set_bullet_time_visual(false)
 	rig.clear_focus_target()
 	var total_keys := _hits + _misses
 	var acc := (float(_hits) / float(total_keys) * 100.0) if total_keys > 0 else 100.0
 	var minutes := maxf(0.05, _elapsed / 60.0)
 	var wpm := (float(_hits) / 5.0) / minutes
-	hud.show_end_screen(victory, _score, acc, wpm, _max_combo, _elapsed, _hostage_saved)
+	hud.show_end_screen(victory, _score, acc, wpm, _max_combo, _elapsed, _hostage_saved, _parries)
 
 
 func _process(delta: float) -> void:
@@ -434,10 +616,19 @@ func _process(delta: float) -> void:
 
 	_elapsed += delta
 
+	# Bullet-Time slow-mo countdown (slows zombies cleanly while keeping typing instant!)
+	var z_speed_mul := 1.0
+	if _bullet_time_ttl > 0.0:
+		_bullet_time_ttl -= delta
+		z_speed_mul = 0.42
+		if _bullet_time_ttl <= 0.0:
+			hud.set_bullet_time_visual(false)
+
 	var player_pos := rig.get_player_world_position()
 	for z in _active_zombies:
 		if is_instance_valid(z) and not z.is_dead:
 			z.set_player_position(player_pos)
+			z.speed_multiplier = z_speed_mul
 
 	if _hostage_active:
 		_hostage_timer = maxf(0.0, _hostage_timer - delta)
@@ -450,44 +641,56 @@ func _process(delta: float) -> void:
 		if not rig.is_moving():
 			_spawn_beat_zombies(_beat_index)
 	elif _state == State.COMBAT:
-		_select_nearest_zombie()
+		_select_priority_target()
 		if _lpg_locked and _lpg_available:
 			rig.set_focus_target(alley.get_lpg_world_position())
+		elif _locked_proj and is_instance_valid(_locked_proj) and not _locked_proj.is_done:
+			rig.set_focus_target(_locked_proj.global_position)
 		elif _locked_zombie and is_instance_valid(_locked_zombie) and not _locked_zombie.is_dead:
 			rig.set_focus_target(_locked_zombie.get_hit_world_position())
 		else:
 			rig.clear_focus_target()
 
 	# Special event hint bar
-	if _state == State.COMBAT and _lpg_available:
+	if _state == State.COMBAT and not _active_projectiles.is_empty():
+		hud.set_event_hint("⚠ 飛刀逼近！快打格擋字或撳「散彈」斬飛！")
+	elif _state == State.COMBAT and _lpg_available:
 		hud.set_event_hint("⚠ 隨時打 BOOM 引爆紅石油氣罐秒殺全場！")
 	elif _state == State.COMBAT and _hostage_active:
 		hud.set_event_hint("⚠ 救人倒數 %.1f 秒 — 清場回 +1 ♥！" % _hostage_timer)
+	elif _bullet_time_ttl > 0.0:
+		hud.set_event_hint("★ 連擊子彈時間啟動中 (%.1fs)！" % _bullet_time_ttl)
 	else:
 		hud.set_event_hint("")
 
-	# Build target & secondary queue display
+	# Secondary target queue
 	var other_words: Array[String] = []
+	for p in _active_projectiles:
+		if is_instance_valid(p) and not p.is_done and p != _locked_proj:
+			other_words.append("飛刀:" + p.word)
 	if _lpg_available and not _lpg_locked:
 		other_words.append("BOOM(引爆)")
 	for z in _active_zombies:
-		if is_instance_valid(z) and not z.is_dead and (z != _locked_zombie or _lpg_locked):
+		if is_instance_valid(z) and not z.is_dead and (z != _locked_zombie or _lpg_locked or _locked_proj != null):
 			other_words.append(z.word)
 
 	var phase_title: String = BEATS[mini(_beat_index, BEATS.size() - 1)]["name"]
-	hud.update_stats(_hp, MAX_HP, _score, _combo, phase_title, _elapsed)
+	hud.update_stats(_hp, MAX_HP, _score, _combo, phase_title, _elapsed, _shotgun_shells)
 
 	if _state == State.COMBAT and _lpg_locked and _lpg_available:
-		hud.update_target_display("紅石油氣罐", _lpg_word, _lpg_typed, 0.0, true, 1, other_words)
+		hud.update_target_display("紅石油氣罐", _lpg_word, "引爆", _lpg_typed, 0.0, "lpg", 1, other_words)
+	elif _state == State.COMBAT and _locked_proj and is_instance_valid(_locked_proj) and not _locked_proj.is_done:
+		hud.update_target_display("飛刀", _locked_proj.word, _locked_proj.word_hint, _locked_proj.typed_count, _locked_proj.get_distance_to_target(), "cleaver", 1, other_words)
 	elif _state == State.COMBAT and _locked_zombie and is_instance_valid(_locked_zombie) and not _locked_zombie.is_dead:
 		hud.update_target_display(
 			_locked_zombie.display_name,
 			_locked_zombie.word,
+			_locked_zombie.word_hint,
 			_locked_zombie.typed_count,
 			_locked_zombie.get_distance_to_player(),
-			false,
+			"normal",
 			_locked_zombie.get_remaining_phases(),
 			other_words
 		)
 	else:
-		hud.update_target_display("", "", 0, 0.0, false, 1, [])
+		hud.update_target_display("", "", "", 0, 0.0, "normal", 1, [])

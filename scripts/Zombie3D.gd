@@ -1,30 +1,37 @@
 extends Node3D
 class_name Zombie3D
 
-## v3.0 Grounded Skeletal 3D Zombie (Zero Floating + Fluid Mixamo Bone Physics!):
-## - Cancels horizontal Mixamo root-motion drift on Hips so zombies NEVER snap or float!
-## - Real Skeleton3D bone layering:
-##     * Organic per-zombie head twitch & stride phase offset (never synchronized clones!)
-##     * Fluid upper-body Spine/Neck/Head/Shoulder gunshot recoil while feet stay planted at y=0
-##     * Grounded knee-buckling + arm-drop + flat-on-pavement death collapse (ZERO mid-air floating!)
-##     * Smooth corpse fade/sink cleanup after lying in the wet blood pool
+## v4.0 Sprint A Hong Kong Archetype 3D Zombie:
+## - 4 distinct visual archetypes mapped cleanly onto zombie.glb UVs:
+##     "walker"  : Classic Mong Kok alley zombie
+##     "butcher" : Blood-stained HK wet-market butcher + 3D Steel Cleaver in hand (throws spinning cleavers!)
+##     "triad"   : Tattooed Mong Kok triad sprinter (fast erratic stride)
+##     "alpha"   : Charred Red-Eyed Kowloon Alpha Boss (glowing crimson eyes/veins + giant cleaver + throws cleavers!)
+## - Zero floating (horizontal Mixamo root-motion locked) + real Skeleton3D bone recoil & grounded death collapse
+## - Supports Bullet-Time speed scaling & Shotgun heavy knockback blast!
 
 signal reached_player(zombie: Zombie3D)
 signal phase_broken(zombie: Zombie3D, remaining_phases: int)
+signal threw_cleaver(zombie: Zombie3D, origin_pos: Vector3)
 signal died(zombie: Zombie3D)
 
 @export var model_path: String = "res://assets/models/zombie.glb"
 @export var model_facing_offset_deg: float = 0.0
 
 var word_queue: Array[String] = []
+var word_hints: Array[String] = []
 var word: String = "DEAD"
+var word_hint: String = ""
 var typed_count: int = 0
 var display_name: String = "旺角喪屍"
+var variant: String = "walker"
 var move_speed: float = 1.25
+var speed_multiplier: float = 1.0
 var target_height: float = 1.82
 var is_alpha: bool = false
 var is_dead: bool = false
 var is_locked: bool = false
+var can_throw_cleaver: bool = false
 
 var _model_pivot: Node3D
 var _anim_player: AnimationPlayer
@@ -34,7 +41,6 @@ var _hit_anim: String = ""
 var _attack_anim: String = ""
 var _death_anim: String = ""
 
-# Mixamo Skeleton3D bone indices (auto-discovered for ANY Mixamo .glb!)
 var _b_hips: int = -1
 var _b_spine: int = -1
 var _b_spine1: int = -1
@@ -45,6 +51,7 @@ var _b_larm: int = -1
 var _b_lforearm: int = -1
 var _b_rarm: int = -1
 var _b_rforearm: int = -1
+var _b_rhand: int = -1
 var _b_lupleg: int = -1
 var _b_lleg: int = -1
 var _b_rupleg: int = -1
@@ -52,6 +59,7 @@ var _b_rleg: int = -1
 var _hips_rest_pos: Vector3 = Vector3.ZERO
 
 var _meshes: Array[MeshInstance3D] = []
+var _variant_mat: StandardMaterial3D = null
 var _flash_mat: StandardMaterial3D
 var _lock_ring: MeshInstance3D
 
@@ -59,6 +67,8 @@ var _player_target: Vector3 = Vector3.ZERO
 var _recoil_energy: float = 0.0
 var _recoil_side: float = 1.0
 var _attack_lunge: float = 0.0
+var _throw_windup: float = 0.0
+var _throw_cooldown: float = 3.2
 var _hitstop_timer: float = 0.0
 var _flash_timer: float = 0.0
 var _attack_cooldown: float = 0.0
@@ -68,18 +78,25 @@ var _using_native_death: bool = false
 var _twitch_phase: float = 0.0
 
 
-func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.82, p_alpha: bool = false) -> void:
+func setup(p_words: Array, p_name: String, p_speed: float, p_height: float = 1.82, p_variant: String = "walker", p_hints: Array = []) -> void:
 	word_queue.clear()
-	for w in p_words:
-		word_queue.append(String(w).to_upper())
+	word_hints.clear()
+	for i in range(p_words.size()):
+		word_queue.append(String(p_words[i]).to_upper())
+		word_hints.append(String(p_hints[i]) if i < p_hints.size() else "")
 	if word_queue.is_empty():
 		word_queue.append("DEAD")
+		word_hints.append("")
 	word = word_queue[0]
+	word_hint = word_hints[0]
 	typed_count = 0
 	display_name = p_name
 	move_speed = p_speed
 	target_height = p_height
-	is_alpha = p_alpha
+	variant = p_variant
+	is_alpha = (p_variant == "alpha")
+	can_throw_cleaver = (p_variant == "butcher" or p_variant == "alpha")
+	_throw_cooldown = 2.8 if p_variant == "butcher" else 4.2
 
 
 func get_remaining_phases() -> int:
@@ -87,7 +104,6 @@ func get_remaining_phases() -> int:
 
 
 func _ready() -> void:
-	# Run after child AnimationPlayer updates so procedural bone recoil & root-motion lock layer cleanly!
 	process_priority = 50
 	_twitch_phase = randf_range(0.0, TAU)
 	_model_pivot = Node3D.new()
@@ -99,10 +115,40 @@ func _ready() -> void:
 	_flash_mat.emission = Color(1.0, 0.12, 0.1)
 	_flash_mat.emission_energy_multiplier = 2.0
 
+	_build_variant_material()
 	_load_glb_model()
 	_build_subtle_lock_reticle()
 	if is_alpha:
 		_add_alpha_crimson_aura()
+
+
+func _build_variant_material() -> void:
+	var skin_map := {
+		"butcher": "res://assets/textures/zombie_skin_butcher.png",
+		"triad": "res://assets/textures/zombie_skin_triad.png",
+		"alpha": "res://assets/textures/zombie_skin_alpha.png",
+	}
+	if not skin_map.has(variant):
+		return
+	var tex_path: String = skin_map[variant]
+	if not ResourceLoader.exists(tex_path):
+		return
+
+	_variant_mat = StandardMaterial3D.new()
+	_variant_mat.albedo_texture = load(tex_path) as Texture2D
+	_variant_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_variant_mat.roughness = 0.68
+	_variant_mat.metallic = 0.08
+	if ResourceLoader.exists("res://assets/textures/zombie_normal.png"):
+		_variant_mat.normal_enabled = true
+		_variant_mat.normal_texture = load("res://assets/textures/zombie_normal.png") as Texture2D
+
+	if variant == "alpha" and ResourceLoader.exists("res://assets/textures/zombie_alpha_emission.png"):
+		_variant_mat.emission_enabled = true
+		_variant_mat.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+		_variant_mat.emission_texture = load("res://assets/textures/zombie_alpha_emission.png") as Texture2D
+		_variant_mat.emission = Color(1.0, 0.25, 0.15)
+		_variant_mat.emission_energy_multiplier = 2.6
 
 
 func _load_glb_model() -> void:
@@ -113,11 +159,12 @@ func _load_glb_model() -> void:
 			_model_pivot.add_child(inst)
 
 			_collect_meshes(inst)
+			_apply_base_materials()
+
 			var bounds := _compute_recursive_aabb(inst, Transform3D.IDENTITY)
 			if bounds.size.y > 0.01:
 				var scale_factor := target_height / bounds.size.y
 				inst.scale = Vector3.ONE * scale_factor
-				# Ground soles strictly at y = 0.0 and center X/Z!
 				inst.position = Vector3(
 					-(bounds.position.x + bounds.size.x * 0.5) * scale_factor,
 					-bounds.position.y * scale_factor,
@@ -129,6 +176,8 @@ func _load_glb_model() -> void:
 			_skeleton = _find_skeleton(inst)
 			if _skeleton:
 				_map_skeleton_bones()
+				if variant == "butcher" or variant == "alpha":
+					_attach_hand_cleaver()
 
 			_anim_player = _find_anim_player(inst)
 			if _anim_player:
@@ -144,6 +193,60 @@ func _load_glb_model() -> void:
 	cap.position = Vector3(0.0, target_height * 0.5, 0.0)
 	_model_pivot.add_child(cap)
 	_meshes.append(cap)
+
+
+func _apply_base_materials() -> void:
+	for m in _meshes:
+		if is_instance_valid(m):
+			m.material_override = _variant_mat
+
+
+func _attach_hand_cleaver() -> void:
+	if _skeleton == null or _b_rhand < 0:
+		return
+	var attach := BoneAttachment3D.new()
+	attach.bone_name = _skeleton.get_bone_name(_b_rhand)
+	_skeleton.add_child(attach)
+
+	var weapon := Node3D.new()
+	# Scale cleaver in cm-space matching Mixamo skeleton coordinates!
+	var s := 145.0 if is_alpha else 108.0
+	weapon.scale = Vector3.ONE * s
+	weapon.position = Vector3(0.0, 8.0, 4.0)
+	weapon.rotation_degrees = Vector3(15.0, 0.0, -75.0)
+	attach.add_child(weapon)
+
+	var steel := StandardMaterial3D.new()
+	steel.albedo_color = Color(0.75, 0.78, 0.84)
+	steel.metallic = 0.90
+	steel.roughness = 0.22
+	if is_alpha:
+		steel.emission_enabled = true
+		steel.emission = Color(1.0, 0.16, 0.10)
+		steel.emission_energy_multiplier = 0.9
+
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.28, 0.14, 0.07)
+	wood.roughness = 0.8
+
+	var blade := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.02, 0.16, 0.32)
+	blade.mesh = bm
+	blade.material_override = steel
+	blade.position = Vector3(0.0, 0.04, 0.22)
+	weapon.add_child(blade)
+
+	var handle := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.022
+	hm.bottom_radius = 0.025
+	hm.height = 0.18
+	handle.mesh = hm
+	handle.material_override = wood
+	handle.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	handle.position = Vector3(0.0, 0.0, 0.02)
+	weapon.add_child(handle)
 
 
 func _collect_meshes(node: Node) -> void:
@@ -224,6 +327,7 @@ func _map_skeleton_bones() -> void:
 	_b_lforearm = _find_bone_by_keyword("leftforearm")
 	_b_rarm = _find_bone_by_keyword("rightarm")
 	_b_rforearm = _find_bone_by_keyword("rightforearm")
+	_b_rhand = _find_bone_by_keyword("righthand", "thumb")
 	_b_lupleg = _find_bone_by_keyword("leftupleg")
 	_b_lleg = _find_bone_by_keyword("leftleg")
 	_b_rupleg = _find_bone_by_keyword("rightupleg")
@@ -253,9 +357,6 @@ func _map_animations() -> void:
 	var walk_res := _anim_player.get_animation(_walk_anim)
 	if walk_res:
 		walk_res.loop_mode = Animation.LOOP_LINEAR
-		# CRITICAL FIX: Strip horizontal X/Z root-motion drift from Hips track!
-		# Keeps natural vertical walking bounce while preventing zombie from drifting
-		# 1.3m off its pivot or catapulting into mid-air on death!
 		_strip_horizontal_root_motion(walk_res)
 
 
@@ -271,13 +372,12 @@ func _strip_horizontal_root_motion(anim: Animation) -> void:
 			var first_pos: Vector3 = anim.track_get_key_value(t_idx, 0)
 			for k in range(kcount):
 				var v: Vector3 = anim.track_get_key_value(t_idx, k)
-				# Lock X and Z to initial centered hip position; keep natural vertical Y stride!
 				anim.track_set_key_value(t_idx, k, Vector3(first_pos.x, v.y, first_pos.z))
 
 
 func _play_walk(random_offset: bool = false) -> void:
 	if _anim_player and not _walk_anim.is_empty():
-		_anim_player.speed_scale = clampf(move_speed / 1.12, 0.85, 1.80)
+		_anim_player.speed_scale = clampf((move_speed * speed_multiplier) / 1.12, 0.35, 1.85)
 		if _anim_player.current_animation != _walk_anim:
 			_anim_player.play(_walk_anim, 0.14)
 		if random_offset:
@@ -310,8 +410,8 @@ func _build_subtle_lock_reticle() -> void:
 func _add_alpha_crimson_aura() -> void:
 	var aura := OmniLight3D.new()
 	aura.light_color = Color(1.0, 0.12, 0.15)
-	aura.light_energy = 2.4
-	aura.omni_range = 4.2
+	aura.light_energy = 2.6
+	aura.omni_range = 4.6
 	aura.position = Vector3(0.0, target_height * 0.75, 0.25)
 	add_child(aura)
 
@@ -354,7 +454,6 @@ func apply_letter_hit() -> bool:
 	var word_finished := typed_count >= word.length()
 	var impact_pos := get_head_world_position() if word_finished else get_hit_world_position()
 
-	# Crisp grounded knockback step (stays on y = 0!)
 	var away := (global_position - _player_target)
 	away.y = 0.0
 	if away.length() > 0.01:
@@ -369,12 +468,15 @@ func apply_letter_hit() -> bool:
 
 	if word_finished:
 		word_queue.remove_at(0)
+		if not word_hints.is_empty():
+			word_hints.remove_at(0)
 		if word_queue.is_empty():
 			_spawn_blood_burst(impact_pos, 36, 4.4)
 			_trigger_death()
 			return true
 		else:
 			word = word_queue[0]
+			word_hint = word_hints[0] if not word_hints.is_empty() else ""
 			typed_count = 0
 			_spawn_blood_burst(impact_pos, 30, 4.0)
 			phase_broken.emit(self, word_queue.size())
@@ -384,6 +486,38 @@ func apply_letter_hit() -> bool:
 		if _anim_player and not _hit_anim.is_empty():
 			_anim_player.play(_hit_anim, 0.05)
 		return false
+
+
+func apply_shotgun_blast(is_primary_target: bool) -> bool:
+	if is_dead:
+		return false
+	var away := (global_position - _player_target)
+	away.y = 0.0
+	if away.length() > 0.01:
+		global_position += away.normalized() * (1.15 if is_primary_target else 0.75)
+	global_position.y = 0.0
+
+	_recoil_energy = 1.25
+	_recoil_side = -1.0 if randf() < 0.5 else 1.0
+	_flash_timer = 0.14
+	_set_damage_flash(true)
+	_spawn_blood_burst(get_hit_world_position(), 28 if is_primary_target else 14, 4.8)
+
+	if is_primary_target:
+		# Instantly break current full word / Boss phase!
+		word_queue.remove_at(0)
+		if not word_hints.is_empty():
+			word_hints.remove_at(0)
+		if word_queue.is_empty():
+			_trigger_death()
+			return true
+		else:
+			word = word_queue[0]
+			word_hint = word_hints[0] if not word_hints.is_empty() else ""
+			typed_count = 0
+			phase_broken.emit(self, word_queue.size())
+			return false
+	return false
 
 
 func force_explode_kill(blast_origin: Vector3) -> void:
@@ -425,7 +559,7 @@ func _trigger_death() -> void:
 func _set_damage_flash(on: bool) -> void:
 	for m in _meshes:
 		if is_instance_valid(m):
-			m.material_override = _flash_mat if on else null
+			m.material_override = _flash_mat if on else _variant_mat
 
 
 func _spawn_blood_burst(world_pos: Vector3, count: int, speed: float) -> void:
@@ -512,104 +646,98 @@ func _process(delta: float) -> void:
 	if _lock_ring and _lock_ring.visible:
 		_lock_ring.rotate_y(delta * 3.5)
 
-	# --- DEATH COLLAPSE (100% GROUNDED ON WET ASPHALT, ZERO FLOATING!) ---
 	if is_dead:
 		_death_timer += delta
 		if not _using_native_death:
-			# Phase 1 (0 -> 0.25s): Knees buckle & head snaps back, arms drop limp
-			# Phase 2 (0.20 -> 0.58s): Crumple flat forward/backward onto wet road at y = 0.08
 			var p1 := clampf(_death_timer / 0.26, 0.0, 1.0)
 			var p2 := clampf((_death_timer - 0.14) / 0.44, 0.0, 1.0)
 			var ease_fall := p2 * p2 * (3.0 - 2.0 * p2)
 
-			# Relax skeleton limbs out of the stiff walking pose into a slumped limp corpse!
 			if _skeleton:
 				if _b_hips >= 0:
 					var hpos := _hips_rest_pos
-					# Keep Hips strictly centered over (0, 0) & drop downward as knees fold
 					_skeleton.set_bone_pose_position(_b_hips, Vector3(hpos.x, lerpf(hpos.y, hpos.y * 0.58, p1), hpos.z))
 				_set_bone_rest_plus(_b_spine, Vector3(-18.0 * p1, _death_fall_side * 10.0, 0.0), delta * 12.0)
 				_set_bone_rest_plus(_b_spine1, Vector3(-14.0 * p1, 0.0, _death_fall_side * 8.0), delta * 12.0)
 				_set_bone_rest_plus(_b_head, Vector3(-32.0 * p1, _death_fall_side * 22.0, 12.0), delta * 14.0)
-				# Drop both arms down by the body instead of frozen pointing at the sky!
 				_set_bone_rest_plus(_b_larm, Vector3(25.0, 10.0, 62.0), delta * 10.0)
 				_set_bone_rest_plus(_b_lforearm, Vector3(15.0, 0.0, 15.0), delta * 10.0)
 				_set_bone_rest_plus(_b_rarm, Vector3(25.0, -10.0, -62.0), delta * 10.0)
 				_set_bone_rest_plus(_b_rforearm, Vector3(15.0, 0.0, -15.0), delta * 10.0)
-				# Straighten/relax legs onto ground
 				_set_bone_rest_plus(_b_lupleg, Vector3(-12.0 * p1, 0.0, 6.0), delta * 10.0)
 				_set_bone_rest_plus(_b_lleg, Vector3(28.0 * p1, 0.0, 0.0), delta * 10.0)
 				_set_bone_rest_plus(_b_rupleg, Vector3(8.0 * p1, 0.0, -8.0), delta * 10.0)
 				_set_bone_rest_plus(_b_rleg, Vector3(16.0 * p1, 0.0, 0.0), delta * 10.0)
 
-			# Now pivot cleanly flat onto the wet road (with Hips centered at (0,0), feet stay ON the floor!)
 			_model_pivot.rotation_degrees = Vector3(
 				lerpf(0.0, -86.0, ease_fall),
 				_death_fall_side * 16.0 * ease_fall,
 				_death_fall_side * 8.0 * ease_fall
 			)
-			# Settle smoothly onto y = 0.09 (never floating!), then sink cleanly away after 2.2s
 			var sink := clampf((_death_timer - 2.2) / 1.2, 0.0, 1.0)
 			_model_pivot.position.y = lerpf(0.0, 0.09, ease_fall) - sink * 0.45
 			if sink >= 1.0:
 				visible = false
 		return
 
-	# Brief visceral hitstop freeze on bullet impact
 	if _hitstop_timer > 0.0:
 		_hitstop_timer -= delta
 		if _anim_player:
 			_anim_player.speed_scale = 0.05
 		return
 	elif _anim_player and not _walk_anim.is_empty():
-		_anim_player.speed_scale = clampf(move_speed / 1.12, 0.85, 1.80)
+		_anim_player.speed_scale = clampf((move_speed * speed_multiplier) / 1.12, 0.35, 1.85)
 
-	# Face player (+Z front) & advance smoothly on y = 0.0
 	var flat_target := Vector3(_player_target.x, 0.0, _player_target.z)
 	var to_player := flat_target - Vector3(global_position.x, 0.0, global_position.z)
 	var dist := to_player.length()
 	if dist > 0.05:
 		look_at(flat_target, Vector3.UP, true)
 
-	# Decay upper-body gunshot recoil & attack lunge smoothly
 	if _recoil_energy > 0.001:
 		_recoil_energy = lerpf(_recoil_energy, 0.0, minf(1.0, delta * 11.5))
 	if _attack_lunge > 0.001:
 		_attack_lunge = lerpf(_attack_lunge, 0.0, minf(1.0, delta * 9.0))
+	if _throw_windup > 0.001:
+		_throw_windup = lerpf(_throw_windup, 0.0, minf(1.0, delta * 6.5))
 
-	# Keep feet anchored squarely at y = 0.0 (zero floating, zero stiff whole-body tilting!)
 	global_position.y = 0.0
 	_model_pivot.position = Vector3.ZERO
 	_model_pivot.rotation_degrees = Vector3.ZERO
 
-	# Layer fluid real-bone offsets on top of the Mixamo walk animation!
-	_twitch_phase += delta * 3.8
+	_twitch_phase += delta * (5.2 if variant == "triad" else 3.8) * speed_multiplier
 	if _skeleton:
-		# Double-guard: keep Hips horizontally centered over (0, 0) so zombie NEVER floats or drifts off pivot
 		if _b_hips >= 0:
 			var hp := _skeleton.get_bone_pose_position(_b_hips)
 			_skeleton.set_bone_pose_position(_b_hips, Vector3(_hips_rest_pos.x, hp.y, _hips_rest_pos.z))
-		# Subtle eerie horror head-twitch so zombies feel alive and creepy
-		var twitch := sin(_twitch_phase) * 6.0 + sin(_twitch_phase * 2.7) * 3.5
+		var twitch := sin(_twitch_phase) * 6.5 + sin(_twitch_phase * 2.7) * 3.8
 		_add_bone_rot(_b_head, Vector3(-22.0 * _recoil_energy, _recoil_side * 16.0 * _recoil_energy, twitch))
 		_add_bone_rot(_b_neck, Vector3(-14.0 * _recoil_energy, _recoil_side * 8.0 * _recoil_energy, 0.0))
-		# Upper spine snaps backward on gunshot impact, lunges forward on claw attack!
-		var spine_pitch := -24.0 * _recoil_energy + 22.0 * _attack_lunge
+		var spine_pitch := -24.0 * _recoil_energy + 22.0 * _attack_lunge - 14.0 * _throw_windup
 		_add_bone_rot(_b_spine, Vector3(spine_pitch * 0.45, _recoil_side * 12.0 * _recoil_energy, 0.0))
 		_add_bone_rot(_b_spine1, Vector3(spine_pitch * 0.55, _recoil_side * 10.0 * _recoil_energy, 0.0))
-		# Hit shoulder jerks back realistically on shot
-		if _recoil_energy > 0.02:
+		if _throw_windup > 0.02:
+			_add_bone_rot(_b_rarm, Vector3(-65.0 * _throw_windup, 0.0, -24.0 * _throw_windup))
+		elif _recoil_energy > 0.02:
 			if _recoil_side > 0.0:
 				_add_bone_rot(_b_rarm, Vector3(-28.0 * _recoil_energy, 0.0, -18.0 * _recoil_energy))
 			else:
 				_add_bone_rot(_b_larm, Vector3(-28.0 * _recoil_energy, 0.0, 18.0 * _recoil_energy))
 
-	# Move forward smoothly (paused briefly while recoiling from bullets!)
+	# Butcher & Alpha Boss periodically hurl spinning 3D Butcher Cleavers when at mid-range!
+	if can_throw_cleaver and dist > 4.2 and dist < 13.5:
+		_throw_cooldown -= delta * speed_multiplier
+		if _throw_cooldown <= 0.0:
+			_throw_cooldown = randf_range(5.2, 7.0)
+			_throw_windup = 1.0
+			var origin := global_position + Vector3(0.0, target_height * 0.78, 0.0)
+			threw_cleaver.emit(self, origin)
+
 	var recoil_slow := 1.0 - clampf(_recoil_energy * 0.85, 0.0, 0.85)
 	if dist > 1.75:
-		global_position += to_player.normalized() * (move_speed * recoil_slow) * delta
+		global_position += to_player.normalized() * (move_speed * speed_multiplier * recoil_slow) * delta
 	else:
-		_attack_cooldown -= delta
+		_attack_cooldown -= delta * speed_multiplier
 		if _attack_cooldown <= 0.0:
 			_attack_cooldown = 1.65
 			_attack_lunge = 1.0

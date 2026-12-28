@@ -272,6 +272,19 @@ func fire_at(target_world_pos: Vector3) -> void:
 	_spawn_tracer(muzzle_point.global_position, target_world_pos)
 
 
+func fire_shotgun_blast(center_target: Vector3) -> void:
+	_recoil_amount = 1.85
+	_muzzle_timer = 0.12
+	muzzle_flash_mesh.visible = true
+	muzzle_flash_mesh.rotation_degrees.z = randf_range(0.0, 360.0)
+	muzzle_flash_mesh.scale = Vector3(2.4, 2.4, 2.4)
+	muzzle_light.light_energy = 14.0
+	add_shake(0.75)
+	for i in range(6):
+		var spread := Vector3(randf_range(-0.65, 0.65), randf_range(-0.42, 0.42), randf_range(-0.35, 0.35))
+		_spawn_tracer(muzzle_point.global_position, center_target + spread)
+
+
 func _spawn_tracer(start_pos: Vector3, end_pos: Vector3) -> void:
 	var diff := end_pos - start_pos
 	var dist := diff.length()

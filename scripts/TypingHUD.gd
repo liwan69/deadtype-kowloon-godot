@@ -1,12 +1,17 @@
 extends CanvasLayer
 class_name TypingHUD
 
-## Rock-solid FIXED Typing HUD (zero jumping, zero per-frame layout stutter!)
-## - Uses bundled res://assets/fonts/hk_arcade_bold.otf (100% visible on iPhone Xogot!)
-## - Dirty-checked updates (0 Theme/StyleBox rebuilds on idle frames -> silky 60 FPS!)
-## - Built-in zero-latency portrait/landscape Arcade QWERTY touch keyboard + physical A-Z
+## v4.0 Sprint A Fixed Typing HUD:
+## - Bundled hk_arcade_bold.otf (0 missing glyphs on iPhone Xogot!)
+## - Zero per-frame layout stutter (dirty-checked labels & 2-key highlight diffs)
+## - HK-AMS Cantonese Tactical Radio briefing panel
+## - 1-Tap HK-870 Shotgun Blast button (or SPACE / 1 on PC)
+## - Dual Word Dictionary Toggle (英文街機 ↔ 港式粵拼 with Cantonese meaning hints!)
+## - Urgent Cleaver Intercept lock state + Bullet-Time cyan glow overlay
 
 signal letter_pressed(ch: String)
+signal shotgun_pressed
+signal dict_mode_toggled(use_cantonese: bool)
 signal start_requested
 signal restart_requested
 
@@ -17,22 +22,29 @@ var _phase_label: Label
 var _timer_label: Label
 var _banner_label: Label
 
+var _radio_panel: PanelContainer
+var _radio_speaker: Label
+var _radio_text: Label
+
 var _event_label: Label
 var _queue_label: Label
 var _typing_panel: PanelContainer
 var _target_meta_label: Label
 var _danger_bar: ProgressBar
 var _word_rich: RichTextLabel
+var _shotgun_btn: Button
 
 var _kbd_container: PanelContainer
 var _kbd_toggle_btn: Button
 var _hint_toggle_btn: Button
+var _dict_start_btn: Button
 var _key_buttons: Dictionary = {}
 var _key_normal_style: StyleBoxFlat
 var _key_hint_style: StyleBoxFlat
 var _key_pressed_style: StyleBoxFlat
 
 var _hurt_overlay: ColorRect
+var _bullet_time_overlay: ColorRect
 var _start_overlay: Control
 var _end_overlay: Control
 var _end_title: Label
@@ -40,25 +52,32 @@ var _end_stats: Label
 
 var _show_keyboard: bool = true
 var _show_key_hint: bool = true
+var _use_cantonese_dict: bool = false
 var _current_next_letter: String = ""
 var _hurt_alpha: float = 0.0
 var _banner_ttl: float = 0.0
+var _radio_ttl: float = 0.0
 var _wrong_flash_ttl: float = 0.0
+
 var _typing_panel_normal_style: StyleBoxFlat
 var _typing_panel_error_style: StyleBoxFlat
 var _typing_panel_lpg_style: StyleBoxFlat
+var _typing_panel_cleaver_style: StyleBoxFlat
+var _shotgun_ready_style: StyleBoxFlat
+var _shotgun_empty_style: StyleBoxFlat
 
-# Dirty-check caches to eliminate per-frame UI rebuild lag on mobile!
+# Dirty-check caches (zero per-frame UI rebuilds!)
 var _last_hp: int = -1
 var _last_score: int = -1
 var _last_combo: int = -1
 var _last_phase: String = ""
 var _last_timer_tenths: int = -1
+var _last_shells: int = -1
 var _last_word_bbcode: String = ""
 var _last_meta_text: String = ""
 var _last_queue_text: String = ""
 var _last_event_text: String = ""
-var _last_lpg_locked: bool = false
+var _last_lock_mode: String = "normal"
 
 
 func _ready() -> void:
@@ -69,7 +88,6 @@ func _ready() -> void:
 	_root_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root_ui.mouse_filter = Control.MOUSE_FILTER_PASS
 
-	# Load bundled real OTF font (guaranteed crisp on iPhone Xogot & PC!)
 	var font_path := "res://assets/fonts/hk_arcade_bold.otf"
 	if ResourceLoader.exists(font_path):
 		var f := load(font_path) as Font
@@ -79,8 +97,9 @@ func _ready() -> void:
 			_root_ui.theme = ui_theme
 	add_child(_root_ui)
 
-	_build_hurt_overlay()
+	_build_overlays()
 	_build_top_bar()
+	_build_radio_panel()
 	_build_banner()
 	_build_bottom_dock()
 	_build_start_overlay()
@@ -101,12 +120,18 @@ func _make_box_style(bg: Color, border: Color, radius: int = 10, border_w: int =
 	return sb
 
 
-func _build_hurt_overlay() -> void:
+func _build_overlays() -> void:
 	_hurt_overlay = ColorRect.new()
 	_hurt_overlay.color = Color(0.85, 0.03, 0.06, 0.0)
 	_hurt_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_hurt_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_ui.add_child(_hurt_overlay)
+
+	_bullet_time_overlay = ColorRect.new()
+	_bullet_time_overlay.color = Color(0.05, 0.72, 1.0, 0.0)
+	_bullet_time_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bullet_time_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root_ui.add_child(_bullet_time_overlay)
 
 
 func _build_top_bar() -> void:
@@ -116,14 +141,13 @@ func _build_top_bar() -> void:
 	bar.offset_right = -8
 	bar.offset_top = 8
 	bar.offset_bottom = 84
-	bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.84), Color(0.15, 0.78, 0.95, 0.6), 12, 2, 10, 6))
+	bar.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.04, 0.08, 0.85), Color(0.15, 0.78, 0.95, 0.65), 12, 2, 10, 6))
 	_root_ui.add_child(bar)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 4)
 	bar.add_child(vbox)
 
-	# Row 1: HP, Score/Combo, Buttons
 	var row1 := HBoxContainer.new()
 	row1.add_theme_constant_override("separation", 8)
 	vbox.add_child(row1)
@@ -173,7 +197,6 @@ func _build_top_bar() -> void:
 	retry_btn.pressed.connect(func(): restart_requested.emit())
 	row1.add_child(retry_btn)
 
-	# Row 2: Beat name + timer
 	var row2 := HBoxContainer.new()
 	row2.add_theme_constant_override("separation", 8)
 	vbox.add_child(row2)
@@ -195,19 +218,51 @@ func _build_top_bar() -> void:
 	row2.add_child(_timer_label)
 
 
+func _build_radio_panel() -> void:
+	# HK-AMS Cantonese Tactical Radio Briefing Box (appears cleanly during rail transitions)
+	_radio_panel = PanelContainer.new()
+	_radio_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_radio_panel.offset_left = 10
+	_radio_panel.offset_right = -10
+	_radio_panel.offset_top = 90
+	_radio_panel.offset_bottom = 166
+	_radio_panel.add_theme_stylebox_override("panel", _make_box_style(Color(0.03, 0.08, 0.14, 0.90), Color(0.18, 0.92, 0.78, 0.88), 10, 2, 12, 7))
+	_radio_panel.visible = false
+	_radio_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root_ui.add_child(_radio_panel)
+
+	var rvbox := VBoxContainer.new()
+	rvbox.add_theme_constant_override("separation", 2)
+	_radio_panel.add_child(rvbox)
+
+	_radio_speaker = Label.new()
+	_radio_speaker.text = "[無線電] 陳Sir • HK-AMS 總部"
+	_radio_speaker.add_theme_font_size_override("font_size", 13)
+	_radio_speaker.add_theme_color_override("font_color", Color(0.25, 1.0, 0.78))
+	rvbox.add_child(_radio_speaker)
+
+	_radio_text = Label.new()
+	_radio_text.text = ""
+	_radio_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_radio_text.add_theme_font_size_override("font_size", 15)
+	_radio_text.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0))
+	rvbox.add_child(_radio_text)
+
+
 func _build_banner() -> void:
 	_banner_label = Label.new()
 	_banner_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_banner_label.offset_left = 12
 	_banner_label.offset_right = -12
-	_banner_label.offset_top = 92
-	_banner_label.offset_bottom = 132
+	_banner_label.offset_top = 172
+	_banner_label.offset_bottom = 212
 	_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_label.add_theme_font_size_override("font_size", 22)
 	_banner_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.22))
 	_banner_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
 	_banner_label.add_theme_constant_override("outline_size", 6)
 	_banner_label.text = ""
+	_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root_ui.add_child(_banner_label)
 
 
@@ -217,13 +272,12 @@ func _build_bottom_dock() -> void:
 	dock.offset_left = 6
 	dock.offset_right = -6
 	dock.offset_bottom = -8
-	dock.offset_top = -365
+	dock.offset_top = -375
 	dock.alignment = BoxContainer.ALIGNMENT_END
 	dock.add_theme_constant_override("separation", 5)
 	dock.mouse_filter = Control.MOUSE_FILTER_PASS
 	_root_ui.add_child(dock)
 
-	# Special Event Banner (LPG Tank / Hostage Rescue)
 	_event_label = Label.new()
 	_event_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_event_label.add_theme_font_size_override("font_size", 15)
@@ -233,7 +287,6 @@ func _build_bottom_dock() -> void:
 	_event_label.text = ""
 	dock.add_child(_event_label)
 
-	# Secondary target word queue
 	_queue_label = Label.new()
 	_queue_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_queue_label.add_theme_font_size_override("font_size", 14)
@@ -243,22 +296,27 @@ func _build_bottom_dock() -> void:
 	_queue_label.text = ""
 	dock.add_child(_queue_label)
 
-	# Fixed Typing Box (NEVER JUMPS!)
+	# Row holding FIXED Typing Box + 1-Tap HK-870 Shotgun Blast Button
 	var center := CenterContainer.new()
 	center.mouse_filter = Control.MOUSE_FILTER_PASS
 	dock.add_child(center)
 
-	_typing_panel_normal_style = _make_box_style(Color(0.04, 0.05, 0.10, 0.90), Color(1.0, 0.22, 0.56, 0.95), 14, 3, 14, 8)
-	_typing_panel_error_style = _make_box_style(Color(0.32, 0.04, 0.06, 0.95), Color(1.0, 0.16, 0.16, 1.0), 14, 3, 14, 8)
-	_typing_panel_lpg_style = _make_box_style(Color(0.18, 0.08, 0.02, 0.94), Color(1.0, 0.72, 0.10, 1.0), 14, 3, 14, 8)
+	var typing_row := HBoxContainer.new()
+	typing_row.add_theme_constant_override("separation", 6)
+	center.add_child(typing_row)
+
+	_typing_panel_normal_style = _make_box_style(Color(0.04, 0.05, 0.10, 0.92), Color(1.0, 0.22, 0.56, 0.95), 14, 3, 12, 7)
+	_typing_panel_error_style = _make_box_style(Color(0.32, 0.04, 0.06, 0.96), Color(1.0, 0.16, 0.16, 1.0), 14, 3, 12, 7)
+	_typing_panel_lpg_style = _make_box_style(Color(0.18, 0.08, 0.02, 0.95), Color(1.0, 0.72, 0.10, 1.0), 14, 3, 12, 7)
+	_typing_panel_cleaver_style = _make_box_style(Color(0.26, 0.03, 0.05, 0.96), Color(1.0, 0.84, 0.12, 1.0), 14, 3, 12, 7)
 
 	_typing_panel = PanelContainer.new()
-	_typing_panel.custom_minimum_size = Vector2(348, 92)
+	_typing_panel.custom_minimum_size = Vector2(276, 92)
 	_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
-	center.add_child(_typing_panel)
+	typing_row.add_child(_typing_panel)
 
 	var tvbox := VBoxContainer.new()
-	tvbox.add_theme_constant_override("separation", 3)
+	tvbox.add_theme_constant_override("separation", 2)
 	_typing_panel.add_child(tvbox)
 
 	var meta_row := HBoxContainer.new()
@@ -266,7 +324,7 @@ func _build_bottom_dock() -> void:
 
 	_target_meta_label = Label.new()
 	_target_meta_label.text = "推進中 — 準備射擊"
-	_target_meta_label.add_theme_font_size_override("font_size", 14)
+	_target_meta_label.add_theme_font_size_override("font_size", 13)
 	_target_meta_label.add_theme_color_override("font_color", Color(0.35, 0.92, 1.0))
 	meta_row.add_child(_target_meta_label)
 
@@ -275,7 +333,7 @@ func _build_bottom_dock() -> void:
 	meta_row.add_child(sp)
 
 	_danger_bar = ProgressBar.new()
-	_danger_bar.custom_minimum_size = Vector2(96, 13)
+	_danger_bar.custom_minimum_size = Vector2(68, 12)
 	_danger_bar.min_value = 0.0
 	_danger_bar.max_value = 100.0
 	_danger_bar.value = 0.0
@@ -287,10 +345,29 @@ func _build_bottom_dock() -> void:
 	_word_rich.fit_content = true
 	_word_rich.scroll_active = false
 	_word_rich.autowrap_mode = TextServer.AUTOWRAP_OFF
-	_word_rich.add_theme_font_size_override("normal_font_size", 36)
-	_word_rich.add_theme_font_size_override("bold_font_size", 36)
-	_word_rich.text = "[center][color=#7f9bb8]ADVANCING...[/color][/center]"
+	_word_rich.add_theme_font_size_override("normal_font_size", 34)
+	_word_rich.add_theme_font_size_override("bold_font_size", 34)
+	_word_rich.text = "[center][color=#7f9bb8]MOVING...[/color][/center]"
 	tvbox.add_child(_word_rich)
+
+	# 1-Tap HK-870 Shotgun Blast Button right next to Fixed Typing Box!
+	_shotgun_ready_style = _make_box_style(Color(0.75, 0.18, 0.08, 0.96), Color(1.0, 0.76, 0.20, 1.0), 14, 3, 8, 6)
+	_shotgun_empty_style = _make_box_style(Color(0.12, 0.13, 0.17, 0.85), Color(0.32, 0.35, 0.42, 0.8), 14, 2, 8, 6)
+
+	_shotgun_btn = Button.new()
+	_shotgun_btn.text = "散彈\nx3"
+	_shotgun_btn.focus_mode = Control.FOCUS_NONE
+	_shotgun_btn.custom_minimum_size = Vector2(72, 92)
+	_shotgun_btn.add_theme_font_size_override("font_size", 18)
+	_shotgun_btn.add_theme_color_override("font_color", Color(1.0, 0.96, 0.84))
+	_shotgun_btn.add_theme_stylebox_override("normal", _shotgun_ready_style)
+	_shotgun_btn.add_theme_stylebox_override("hover", _shotgun_ready_style)
+	_shotgun_btn.add_theme_stylebox_override("pressed", _typing_panel_error_style)
+	_shotgun_btn.button_down.connect(func():
+		if not _start_overlay.visible and not _end_overlay.visible:
+			shotgun_pressed.emit()
+	)
+	typing_row.add_child(_shotgun_btn)
 
 	# Built-in Zero-Latency Arcade QWERTY Keyboard
 	_kbd_container = PanelContainer.new()
@@ -334,7 +411,7 @@ func _build_bottom_dock() -> void:
 
 func _build_start_overlay() -> void:
 	_start_overlay = ColorRect.new()
-	_start_overlay.color = Color(0.02, 0.025, 0.05, 0.78)
+	_start_overlay.color = Color(0.02, 0.025, 0.05, 0.80)
 	_start_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_root_ui.add_child(_start_overlay)
 
@@ -343,13 +420,13 @@ func _build_start_overlay() -> void:
 	_start_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(346, 300)
+	card.custom_minimum_size = Vector2(348, 348)
 	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.06, 0.12, 0.96), Color(1.0, 0.2, 0.55, 0.95), 18, 3, 18, 18))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	card.add_child(vbox)
 
 	var title := Label.new()
@@ -360,15 +437,27 @@ func _build_start_overlay() -> void:
 	vbox.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "旺角霓虹雨夜窄巷 3D v3.0\n5 大關卡事件：紅的士巷口 → 引爆石油氣罐\n→ 90° 轉角突襲 → 拯救人質 → 3 階段屍王決戰"
+	sub.text = "旺角霓虹雨夜窄巷 3D v4.0 (Sprint A)\n4 款港式喪屍 × 菜刀空中截擊 × 散彈轟擊\n特遣隊無線電劇本 × 連擊子彈時間"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0))
 	vbox.add_child(sub)
 
+	# Word Dictionary Mode Switcher
+	_dict_start_btn = Button.new()
+	_dict_start_btn.text = "詞庫模式：標準英文街機 (按此切換粵拼)"
+	_dict_start_btn.custom_minimum_size = Vector2(296, 44)
+	_dict_start_btn.add_theme_font_size_override("font_size", 15)
+	_dict_start_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+	_dict_start_btn.add_theme_stylebox_override("normal", _make_box_style(Color(0.08, 0.14, 0.24, 0.95), Color(0.22, 0.85, 1.0, 0.9), 10, 2))
+	_dict_start_btn.pressed.connect(_on_toggle_dict_mode)
+	var dcenter := CenterContainer.new()
+	dcenter.add_child(_dict_start_btn)
+	vbox.add_child(dcenter)
+
 	var btn := Button.new()
 	btn.text = "▶ 開始旺角窄巷行動"
-	btn.custom_minimum_size = Vector2(280, 56)
+	btn.custom_minimum_size = Vector2(296, 56)
 	btn.add_theme_font_size_override("font_size", 20)
 	btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0))
 	btn.add_theme_stylebox_override("normal", _make_box_style(Color(0.92, 0.14, 0.45, 1.0), Color(1.0, 0.85, 0.35, 1.0), 12, 2))
@@ -394,25 +483,25 @@ func _build_end_overlay() -> void:
 	_end_overlay.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(346, 290)
+	card.custom_minimum_size = Vector2(348, 310)
 	card.add_theme_stylebox_override("panel", _make_box_style(Color(0.05, 0.07, 0.13, 0.96), Color(0.15, 0.92, 1.0, 0.95), 18, 3, 18, 18))
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	card.add_child(vbox)
 
 	_end_title = Label.new()
 	_end_title.text = "旺角窄巷肅清完成！"
 	_end_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_end_title.add_theme_font_size_override("font_size", 26)
+	_end_title.add_theme_font_size_override("font_size", 25)
 	_end_title.add_theme_color_override("font_color", Color(0.25, 1.0, 0.65))
 	vbox.add_child(_end_title)
 
 	_end_stats = Label.new()
 	_end_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_end_stats.add_theme_font_size_override("font_size", 17)
+	_end_stats.add_theme_font_size_override("font_size", 16)
 	_end_stats.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0))
 	vbox.add_child(_end_stats)
 
@@ -431,6 +520,17 @@ func _build_end_overlay() -> void:
 	vbox.add_child(bcenter)
 
 
+func _on_toggle_dict_mode() -> void:
+	_use_cantonese_dict = not _use_cantonese_dict
+	if _use_cantonese_dict:
+		_dict_start_btn.text = "詞庫模式：港式粵拼搞笑 (按此切換英文)"
+		_dict_start_btn.add_theme_color_override("font_color", Color(1.0, 0.86, 0.24))
+	else:
+		_dict_start_btn.text = "詞庫模式：標準英文街機 (按此切換粵拼)"
+		_dict_start_btn.add_theme_color_override("font_color", Color(0.30, 0.96, 1.0))
+	dict_mode_toggled.emit(_use_cantonese_dict)
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _start_overlay.visible or _end_overlay.visible:
 		if event is InputEventKey and event.pressed and not event.echo:
@@ -446,7 +546,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
-		if ke.keycode >= KEY_A and ke.keycode <= KEY_Z:
+		if ke.keycode == KEY_SPACE or ke.keycode == KEY_1:
+			shotgun_pressed.emit()
+			get_viewport().set_input_as_handled()
+		elif ke.keycode >= KEY_A and ke.keycode <= KEY_Z:
 			var ch := char(ke.keycode)
 			letter_pressed.emit(ch)
 			get_viewport().set_input_as_handled()
@@ -503,7 +606,7 @@ func _highlight_next_key(next_ch: String) -> void:
 		_set_key_highlighted(_current_next_letter, true)
 
 
-func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: String, elapsed: float) -> void:
+func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: String, elapsed: float, shells: int) -> void:
 	if hp != _last_hp:
 		_last_hp = hp
 		var hearts := ""
@@ -525,6 +628,24 @@ func update_stats(hp: int, max_hp: int, score: int, combo: int, phase_text: Stri
 		_last_timer_tenths = tenths
 		_timer_label.text = "%.1fs" % (float(tenths) * 0.1)
 
+	if shells != _last_shells:
+		_last_shells = shells
+		_shotgun_btn.text = "散彈\nx%d" % shells
+		var st := _shotgun_ready_style if shells > 0 else _shotgun_empty_style
+		_shotgun_btn.add_theme_stylebox_override("normal", st)
+		_shotgun_btn.add_theme_stylebox_override("hover", st)
+
+
+func show_radio(speaker: String, line: String, duration: float = 4.2) -> void:
+	_radio_speaker.text = "[無線電] " + speaker
+	_radio_text.text = line
+	_radio_panel.visible = true
+	_radio_ttl = duration
+
+
+func set_bullet_time_visual(active: bool) -> void:
+	_bullet_time_overlay.color.a = 0.14 if active else 0.0
+
 
 func set_event_hint(msg: String) -> void:
 	if msg != _last_event_text:
@@ -532,7 +653,18 @@ func set_event_hint(msg: String) -> void:
 		_event_label.text = msg
 
 
-func update_target_display(target_name: String, word: String, typed_count: int, dist: float, is_lpg: bool, phases_left: int, other_words: Array[String]) -> void:
+func _apply_lock_panel_style(mode: String) -> void:
+	if _wrong_flash_ttl > 0.0:
+		return
+	if mode == "lpg":
+		_typing_panel.add_theme_stylebox_override("panel", _typing_panel_lpg_style)
+	elif mode == "cleaver":
+		_typing_panel.add_theme_stylebox_override("panel", _typing_panel_cleaver_style)
+	else:
+		_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
+
+
+func update_target_display(target_name: String, word: String, word_hint: String, typed_count: int, dist: float, lock_mode: String, phases_left: int, other_words: Array[String]) -> void:
 	if word.is_empty():
 		var idle_meta := "第一身推進中 — 留意前方轉角"
 		if idle_meta != _last_meta_text:
@@ -546,23 +678,29 @@ func update_target_display(target_name: String, word: String, typed_count: int, 
 		if _last_queue_text != "":
 			_last_queue_text = ""
 			_queue_label.text = ""
-		if _last_lpg_locked:
-			_last_lpg_locked = false
-			if _wrong_flash_ttl <= 0.0:
-				_typing_panel.add_theme_stylebox_override("panel", _typing_panel_normal_style)
+		if _last_lock_mode != "normal":
+			_last_lock_mode = "normal"
+			_apply_lock_panel_style("normal")
 		_highlight_next_key("")
 		return
 
-	if is_lpg != _last_lpg_locked:
-		_last_lpg_locked = is_lpg
-		if _wrong_flash_ttl <= 0.0:
-			_typing_panel.add_theme_stylebox_override("panel", _typing_panel_lpg_style if is_lpg else _typing_panel_normal_style)
+	if lock_mode != _last_lock_mode:
+		_last_lock_mode = lock_mode
+		_apply_lock_panel_style(lock_mode)
 
-	var danger := 0.0 if is_lpg else clampf((12.0 - dist) / 10.2 * 100.0, 0.0, 100.0)
+	var danger := 0.0 if lock_mode == "lpg" else clampf((12.0 - dist) / 10.2 * 100.0, 0.0, 100.0)
 	_danger_bar.value = danger
 
+	var hint_tag := (" (%s)" % word_hint) if not word_hint.is_empty() else ""
 	var phase_tag := (" [階段%d]" % phases_left) if phases_left > 1 else ""
-	var meta := ("[石油氣罐] %s" % target_name) if is_lpg else ("鎖定：%s%s • %.1fm" % [target_name, phase_tag, dist])
+	var meta := ""
+	if lock_mode == "lpg":
+		meta = "[石油氣罐] %s%s" % [target_name, hint_tag]
+	elif lock_mode == "cleaver":
+		meta = "⚠ 空中截擊飛刀%s • %.1fm" % [hint_tag, dist]
+	else:
+		meta = "%s%s%s • %.1fm" % [target_name, phase_tag, hint_tag, dist]
+
 	if meta != _last_meta_text:
 		_last_meta_text = meta
 		_target_meta_label.text = meta
@@ -600,13 +738,14 @@ func show_banner(msg: String, duration: float = 1.6, col: Color = Color(1.0, 0.8
 	_banner_ttl = duration
 
 
-func show_end_screen(victory: bool, score: int, accuracy: float, wpm: float, max_combo: int, elapsed: float, hostage_saved: bool) -> void:
+func show_end_screen(victory: bool, score: int, accuracy: float, wpm: float, max_combo: int, elapsed: float, hostage_saved: bool, parries: int) -> void:
 	_end_overlay.visible = true
+	_radio_panel.visible = false
 	var rank := "C"
 	if victory:
-		if accuracy >= 92.0 and score >= 4200:
+		if accuracy >= 90.0 and score >= 4800:
 			rank = "S"
-		elif accuracy >= 82.0 and score >= 3000:
+		elif accuracy >= 80.0 and score >= 3400:
 			rank = "A"
 		else:
 			rank = "B"
@@ -616,9 +755,9 @@ func show_end_screen(victory: bool, score: int, accuracy: float, wpm: float, max
 		_end_title.text = "行動失敗 — 遭到喪屍撲倒"
 		_end_title.add_theme_color_override("font_color", Color(1.0, 0.24, 0.30))
 
-	var rescue_str := "成功獲救 (+500)" if hostage_saved else "未獲救"
-	_end_stats.text = "分數：%d  |  準確率：%.1f%%\n速度：%.0f WPM  |  最高連擊：x%d\n人質事件：%s\n通關時間：%.1f 秒" % [
-		score, accuracy, wpm, max_combo, rescue_str, elapsed
+	var rescue_str := "成功獲救" if hostage_saved else "未獲救"
+	_end_stats.text = "分數：%d  |  準確率：%.1f%%\n速度：%.0f WPM  |  最高連擊：x%d\n空中斬飛刀：%d 次  |  人質：%s\n通關時間：%.1f 秒" % [
+		score, accuracy, wpm, max_combo, parries, rescue_str, elapsed
 	]
 
 
@@ -639,7 +778,12 @@ func _process(delta: float) -> void:
 		if _banner_ttl <= 0.0:
 			_banner_label.text = ""
 
+	if _radio_ttl > 0.0:
+		_radio_ttl -= delta
+		if _radio_ttl <= 0.0:
+			_radio_panel.visible = false
+
 	if _wrong_flash_ttl > 0.0:
 		_wrong_flash_ttl -= delta
 		if _wrong_flash_ttl <= 0.0:
-			_typing_panel.add_theme_stylebox_override("panel", _typing_panel_lpg_style if _last_lpg_locked else _typing_panel_normal_style)
+			_apply_lock_panel_style(_last_lock_mode)

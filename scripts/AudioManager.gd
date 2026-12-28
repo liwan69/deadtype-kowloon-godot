@@ -23,6 +23,10 @@ func _ready() -> void:
 		"rain": "res://assets/audio/rain_loop.wav",
 		"explosion": "res://assets/audio/explosion.wav",
 		"rescue": "res://assets/audio/rescue_chime.wav",
+		"shotgun": "res://assets/audio/shotgun.wav",
+		"cleaver_throw": "res://assets/audio/cleaver_throw.wav",
+		"cleaver_parry": "res://assets/audio/cleaver_parry.wav",
+		"radio": "res://assets/audio/radio_beep.wav",
 	}
 
 	for key in files:
