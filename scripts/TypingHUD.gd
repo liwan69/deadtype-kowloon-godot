@@ -360,7 +360,7 @@ func _build_start_overlay() -> void:
 	vbox.add_child(title)
 
 	var sub := Label.new()
-	sub.text = "旺角霓虹雨夜窄巷 3D v2.0\n5 大關卡事件：紅的士巷口 → 引爆石油氣罐\n→ 90° 轉角突襲 → 拯救人質 → 3 階段屍王決戰"
+	sub.text = "旺角霓虹雨夜窄巷 3D v3.0\n5 大關卡事件：紅的士巷口 → 引爆石油氣罐\n→ 90° 轉角突襲 → 拯救人質 → 3 階段屍王決戰"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0))
