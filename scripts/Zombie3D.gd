@@ -618,7 +618,7 @@ func _spawn_blood_pool() -> void:
 	pool.global_position = Vector3(global_position.x, 0.010, global_position.z)
 	pool.scale = Vector3(0.15, 1.0, 0.15)
 
-	var tw := get_tree().create_tween()
+	var tw := pool.create_tween()
 	tw.tween_property(pool, "scale", Vector3(1.2, 1.0, 1.2), 0.75).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 

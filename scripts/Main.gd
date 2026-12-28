@@ -381,9 +381,10 @@ func _on_shotgun_pressed() -> void:
 	for item in targets:
 		var z: Zombie3D = item
 		if is_instance_valid(z) and not z.is_dead:
+			var was_alpha: bool = z.is_alpha
 			var killed: bool = z.apply_shotgun_blast(z == primary)
 			if killed:
-				_score += 350 if z.is_alpha else 180
+				_score += 350 if was_alpha else 180
 	hud.show_banner("HK-870 散彈轟擊！全場震退！", 1.2, Color(1.0, 0.65, 0.16))
 
 
@@ -405,14 +406,15 @@ func _on_letter_pressed(ch: String) -> void:
 	# 2. Locked onto incoming Spinning Cleaver
 	if _locked_proj and is_instance_valid(_locked_proj) and not _locked_proj.is_done:
 		if _locked_proj.get_next_letter() == key:
+			var proj: Projectile3D = _locked_proj
 			_hits += 1
 			_combo += 1
 			_max_combo = maxi(_max_combo, _combo)
 			_score += 70 + _combo * 10
 			_check_bullet_time_trigger()
-			rig.fire_at(_locked_proj.global_position)
+			rig.fire_at(proj.global_position)
 			audio.play_sfx("gunshot", -1.5, 0.07)
-			_locked_proj.apply_letter_hit()
+			proj.apply_letter_hit()
 			return
 		elif _locked_proj.typed_count > 0:
 			_register_miss()
@@ -470,24 +472,28 @@ func _on_letter_pressed(ch: String) -> void:
 		return
 
 	# 4. Valid pistol shot on locked Zombie!
+	# Cache target & is_alpha BEFORE apply_letter_hit(), because a kill synchronously
+	# emits `died` -> `_on_zombie_died()` which clears `_locked_zombie = null`!
+	var target: Zombie3D = _locked_zombie
+	var was_alpha: bool = target.is_alpha
 	_hits += 1
 	_combo += 1
 	_max_combo = maxi(_max_combo, _combo)
 	_score += 50 + _combo * 10
 	_check_bullet_time_trigger()
 
-	var is_final_letter := (_locked_zombie.typed_count + 1) >= _locked_zombie.word.length()
-	var aim_pos := _locked_zombie.get_head_world_position() if is_final_letter else _locked_zombie.get_hit_world_position()
+	var is_final_letter := (target.typed_count + 1) >= target.word.length()
+	var aim_pos := target.get_head_world_position() if is_final_letter else target.get_hit_world_position()
 	rig.fire_at(aim_pos)
 	audio.play_sfx("gunshot", -1.5, 0.07)
 
-	var killed := _locked_zombie.apply_letter_hit()
+	var killed := target.apply_letter_hit()
 	if killed:
-		_score += 400 if _locked_zombie.is_alpha else 150
+		_score += 400 if was_alpha else 150
 		audio.play_sfx("kill", 0.0, 0.05)
-		rig.add_shake(0.45 if _locked_zombie.is_alpha else 0.24)
-		hud.show_banner("爆頭擊殺！+%d" % (400 if _locked_zombie.is_alpha else 150), 0.9, Color(1.0, 0.85, 0.22))
-		if _locked_zombie.is_alpha:
+		rig.add_shake(0.45 if was_alpha else 0.24)
+		hud.show_banner("爆頭擊殺！+%d" % (400 if was_alpha else 150), 0.9, Color(1.0, 0.85, 0.22))
+		if was_alpha:
 			Engine.time_scale = 0.32
 			_slowmo_timer = 0.65
 	else:
@@ -515,8 +521,9 @@ func _handle_lpg_hit() -> void:
 		Engine.time_scale = 0.42
 		_slowmo_timer = 0.42
 		hud.show_banner("石油氣罐引爆！全場秒殺 +500", 1.8, Color(1.0, 0.62, 0.14))
-		var victims := _active_zombies.duplicate()
-		for z in victims:
+		var victims: Array = _active_zombies.duplicate()
+		for item in victims:
+			var z: Zombie3D = item
 			if is_instance_valid(z) and not z.is_dead:
 				z.force_explode_kill(lpg_pos)
 
