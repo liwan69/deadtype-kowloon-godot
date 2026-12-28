@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="22" fill="#090c16"/>
+  <rect x="8" y="8" width="112" height="112" rx="16" fill="none" stroke="#ff2a7a" stroke-width="4"/>
+  <rect x="16" y="16" width="96" height="96" rx="12" fill="none" stroke="#00e5ff" stroke-width="2" opacity="0.7"/>
+  <text x="64" y="60" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="34" fill="#ff2a7a">DEAD</text>
+  <text x="64" y="94" text-anchor="middle" font-family="sans-serif" font-weight="900" font-size="28" fill="#00f0ff">TYPE</text>
+</svg>
