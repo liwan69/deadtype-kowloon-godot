@@ -304,7 +304,8 @@ func _spawn_tracer(start_pos: Vector3, end_pos: Vector3) -> void:
 	mat.emission_energy_multiplier = 4.5
 	mi.mesh = cm
 	mi.material_override = mat
-	get_tree().current_scene.add_child(mi)
+	var host: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host.add_child(mi)
 
 	var mid := (start_pos + end_pos) * 0.5
 	mi.global_position = mid

@@ -588,7 +588,8 @@ func _spawn_blood_burst(world_pos: Vector3, count: int, speed: float) -> void:
 	drop.material = mat
 	p.mesh = drop
 
-	get_tree().current_scene.add_child(p)
+	var host_burst: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host_burst.add_child(p)
 	p.global_position = world_pos
 	p.emitting = true
 
@@ -612,7 +613,8 @@ func _spawn_blood_pool() -> void:
 	pool.mesh = cm
 	pool.material_override = mat
 	pool.add_to_group("slice_cleanup")
-	get_tree().current_scene.add_child(pool)
+	var host_pool: Node = get_tree().current_scene if get_tree().current_scene else get_tree().root
+	host_pool.add_child(pool)
 	pool.global_position = Vector3(global_position.x, 0.010, global_position.z)
 	pool.scale = Vector3(0.15, 1.0, 0.15)
 

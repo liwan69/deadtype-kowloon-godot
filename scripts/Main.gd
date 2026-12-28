@@ -266,8 +266,8 @@ func _on_zombie_threw_cleaver(_z: Zombie3D, origin_pos: Vector3) -> void:
 	var p := Projectile3D.new()
 	var target_cam := rig.get_player_world_position() + Vector3(0.0, -0.08, 0.0)
 	var flight_time := 4.4 if _bullet_time_ttl > 0.0 else 3.7
-	p.setup(origin_pos, target_cam, pick["w"], pick["h"], flight_time)
 	dynamic_root.add_child(p)
+	p.setup(origin_pos, target_cam, pick["w"], pick["h"], flight_time)
 	p.intercepted.connect(_on_cleaver_intercepted)
 	p.hit_player.connect(_on_cleaver_hit_player)
 	_active_projectiles.append(p)
@@ -363,8 +363,9 @@ func _on_shotgun_pressed() -> void:
 	audio.play_sfx("shotgun", 1.0, 0.04)
 
 	# 1. Destroy ALL incoming spinning cleavers in mid-air!
-	var projs := _active_projectiles.duplicate()
-	for p in projs:
+	var projs: Array = _active_projectiles.duplicate()
+	for item in projs:
+		var p: Projectile3D = item
 		if is_instance_valid(p) and not p.is_done:
 			p.force_destroy()
 
@@ -376,10 +377,11 @@ func _on_shotgun_pressed() -> void:
 	rig.fire_shotgun_blast(aim_pos)
 
 	var primary := _locked_zombie
-	var targets := _active_zombies.duplicate()
-	for z in targets:
+	var targets: Array = _active_zombies.duplicate()
+	for item in targets:
+		var z: Zombie3D = item
 		if is_instance_valid(z) and not z.is_dead:
-			var killed := z.apply_shotgun_blast(z == primary)
+			var killed: bool = z.apply_shotgun_blast(z == primary)
 			if killed:
 				_score += 350 if z.is_alpha else 180
 	hud.show_banner("HK-870 散彈轟擊！全場震退！", 1.2, Color(1.0, 0.65, 0.16))
@@ -426,23 +428,23 @@ func _on_letter_pressed(ch: String) -> void:
 		current_typed = _locked_zombie.typed_count
 
 	if _locked_zombie == null or _locked_zombie.get_next_letter() != key:
-		if current_typed == 0:
-			# Check incoming cleavers first
-			for p in _active_projectiles:
-				if is_instance_valid(p) and not p.is_done and p.get_next_letter() == key:
-					if _locked_zombie and is_instance_valid(_locked_zombie):
-						_locked_zombie.set_locked(false)
-					_locked_proj = p
-					_hits += 1
-					_combo += 1
-					_max_combo = maxi(_max_combo, _combo)
-					_score += 70 + _combo * 10
-					_check_bullet_time_trigger()
-					rig.fire_at(p.global_position)
-					audio.play_sfx("gunshot", -1.5, 0.07)
-					p.apply_letter_hit()
-					return
+		# Always allow emergency parry of an incoming flying cleaver even mid-word!
+		for p in _active_projectiles:
+			if is_instance_valid(p) and not p.is_done and p.get_next_letter() == key:
+				if _locked_zombie and is_instance_valid(_locked_zombie):
+					_locked_zombie.set_locked(false)
+				_locked_proj = p
+				_hits += 1
+				_combo += 1
+				_max_combo = maxi(_max_combo, _combo)
+				_score += 70 + _combo * 10
+				_check_bullet_time_trigger()
+				rig.fire_at(p.global_position)
+				audio.play_sfx("gunshot", -1.5, 0.07)
+				p.apply_letter_hit()
+				return
 
+		if current_typed == 0:
 			# Check LPG tank ("BOOM")
 			if _lpg_available and _lpg_word.substr(0, 1) == key:
 				_lpg_locked = true
